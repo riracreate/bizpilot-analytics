@@ -1,0 +1,22 @@
+# Local settings, Python environment and test caches
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+.ruff_cache/
+.coverage
+
+# JavaScript dependencies and build output
+node_modules/
+dist/
+*.tsbuildinfo
+npm-debug.log*
+
+# Project-only PostgreSQL cluster, local data and runtime logs
+.local/
+uploads/
+*.log
+.DS_Store

@@ -1,6 +1,6 @@
 # BizPilot development guide
 
-BizPilot is a single-user, industry-independent web application. The current milestone is the connection check. Keep each change focused on the requested feature.
+BizPilot is a single-user, industry-independent web application. The current milestone is Phase 3: CSV upload and data processing. Keep each change focused on the requested feature.
 
 - Explain the relevant concept in plain English. Trace an input through the files you change and give the learner a way to verify the result.
 - Keep business calculations on the server. The React client in web/src displays data from the FastAPI routes in server. Keep secrets and raw business data out of version control.

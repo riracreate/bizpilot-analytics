@@ -4,7 +4,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class Dataset(BaseModel):
@@ -178,3 +178,96 @@ class CategoryBreakdownReport(BaseModel):
     start_date: date | None
     end_date: date | None
     categories: list[CategoryRevenue]
+
+
+class HistoricalDay(BaseModel):
+    """One recorded calendar day of historical sales revenue."""
+    date: date
+    actual_revenue: Decimal
+    orders: int
+    units: int
+
+
+class ForecastDay(BaseModel):
+    """One predicted future day with lower and upper confidence bounds."""
+    date: date
+    predicted_revenue: Decimal
+    lower_bound: Decimal
+    upper_bound: Decimal
+
+
+class ProductForecast(BaseModel):
+    """Forecast series and projected totals for one of the top 3 products."""
+    product_id: int
+    sku: str
+    product: str
+    category: str
+    # Total recorded revenue for this product across the dataset.
+    historical_revenue: Decimal
+    # Sum of predicted daily revenue over the selected forecast horizon.
+    projected_total_revenue: Decimal
+    # Average predicted daily revenue over the selected forecast horizon.
+    projected_daily_average: Decimal
+    # Estimated daily revenue trend slope (positive = rising, negative = declining).
+    daily_trend_slope: Decimal
+    trend_direction: Literal["up", "down", "flat"]
+    model_method: Literal["damped_linear_regression", "moving_average_baseline", "insufficient_data"]
+    historical: list[HistoricalDay]
+    forecast: list[ForecastDay]
+
+
+class SalesForecastReport(BaseModel):
+    """Sales forecast combining historical actuals, future predictions and top-3 products."""
+    dataset: Dataset | None
+    horizon_days: Literal[7, 30]
+    model_method: Literal["damped_linear_regression", "moving_average_baseline", "insufficient_data"]
+    # Prediction interval percentage (80%) derived from in-sample residual error.
+    confidence_level: int
+    # Calendar days in the calibration window (capped at 365 days).
+    history_days: int
+    # Days with actual recorded sales inside the calibration window.
+    recorded_days: int
+    historical_daily_average: Decimal
+    projected_total_revenue: Decimal
+    projected_daily_average: Decimal
+    daily_trend_slope: Decimal
+    trend_direction: Literal["up", "down", "flat"]
+    historical: list[HistoricalDay]
+    forecast: list[ForecastDay]
+    top_product_forecasts: list[ProductForecast]
+
+
+class ChatTurn(BaseModel):
+    """Prior conversation message supplied for short multi-turn RAG context."""
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=2000)
+
+
+class AIChatRequest(BaseModel):
+    """Request payload for POST /ai/chat."""
+    question: str = Field(min_length=1, max_length=1000)
+    dataset_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
+    start_date: date | None = None
+    end_date: date | None = None
+    history: list[ChatTurn] = Field(default_factory=list, max_length=10)
+
+
+class RAGSource(BaseModel):
+    """One SQL summary or forecast slice retrieved and passed as RAG context."""
+    key: str
+    title: str
+    summary: str
+    records: list[dict[str, str]]
+
+
+class AIChatResponse(BaseModel):
+    """Grounded AI response plus the exact database sources used to answer."""
+    dataset: Dataset | None
+    question: str
+    answer: str
+    intents: list[str]
+    provider: str
+    model: str
+    used_external_llm: bool
+    note: str | None = None
+    sources: list[RAGSource]

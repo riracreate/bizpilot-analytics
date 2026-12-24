@@ -363,3 +363,104 @@ def test_analytics_reads_unmigrated_phase3_db_and_updates_after_csv_upload(isola
     assert [(c["category"], c["revenue"]) for c in cats_after["categories"]] == [
         ("Lighting", "74.85"), ("Accessories", "55.50"), ("Stationery", "17.00"),
     ]
+
+
+def test_forecast_empty_seeded_and_horizons(isolated_database):
+    assert request("/forecast/sales").status_code == 409
+
+    with database.connect() as connection:
+        database.initialize_schema(connection)
+    empty = request("/forecast/sales").json()
+    assert empty["dataset"] is None
+    assert empty["model_method"] == "insufficient_data"
+    assert empty["historical"] == [] and empty["forecast"] == []
+    assert empty["top_product_forecasts"] == []
+
+    database.seed_database()
+    f7 = request("/forecast/sales?horizon=7").json()
+    assert f7["horizon_days"] == 7
+    assert f7["model_method"] == "damped_linear_regression"
+    assert f7["trend_direction"] == "up"
+    assert len(f7["historical"]) == 5
+    assert len(f7["forecast"]) == 7
+    assert f7["forecast"][0]["date"] == "2026-01-06"
+    assert f7["forecast"][-1]["date"] == "2026-01-12"
+    assert [p["product"] for p in f7["top_product_forecasts"]] == ["Canvas bag", "Travel mug", "Notebook"]
+    for point in f7["forecast"]:
+        assert Decimal("0.00") <= Decimal(point["lower_bound"]) <= Decimal(point["predicted_revenue"]) <= Decimal(point["upper_bound"])
+
+    f30 = request("/api/forecast/sales?horizon=30").json()
+    assert f30["horizon_days"] == 30
+    assert len(f30["forecast"]) == 30
+    assert f30["forecast"][-1]["date"] == "2026-02-04"
+    assert all(len(prod["forecast"]) == 30 for prod in f30["top_product_forecasts"])
+    # Short-history shrinkage keeps individual product projections coherent with total store revenue.
+    overall_30 = Decimal(f30["projected_total_revenue"])
+    assert all(Decimal(prod["projected_total_revenue"]) <= overall_30 for prod in f30["top_product_forecasts"])
+
+
+def test_forecast_updates_on_csv_upload_and_caps_top3_products(isolated_database):
+    csv_bytes = (
+        b"date,product,quantity,revenue,category\n"
+        b"2026-04-01,Alpha Lamp,2,200.00,Lighting\n"
+        b"2026-04-02,Beta Mug,3,150.00,Drinkware\n"
+        b"2026-04-03,Gamma Bag,2,120.00,Accessories\n"
+        b"2026-04-04,Delta Pen,5,25.00,Stationery\n"
+        b"2026-04-05,Alpha Lamp,3,300.00,Lighting\n"
+    )
+    uploaded = upload(csv_bytes, filename="april.csv")
+    assert uploaded.status_code == 201
+    dataset_id = uploaded.json()["dataset_id"]
+
+    forecast = request(f"/forecast/sales?dataset_id={dataset_id}&horizon=7").json()
+    assert forecast["dataset"]["id"] == dataset_id
+    assert len(forecast["historical"]) == 5
+    assert forecast["forecast"][0]["date"] == "2026-04-06"
+    # Only top 3 products by revenue are forecasted (Delta Pen excluded).
+    assert [p["product"] for p in forecast["top_product_forecasts"]] == [
+        "Alpha Lamp", "Beta Mug", "Gamma Bag"
+    ]
+    assert forecast["top_product_forecasts"][0]["category"] == "Lighting"
+
+
+def test_ai_chat_rag_retrieval_grounded_on_live_sql(isolated_database, monkeypatch):
+    from test_ai_chat_api import post_chat
+
+    # Force deterministic local grounded mode so live SQL tests never make network calls.
+    monkeypatch.setenv("BIZPILOT_LLM_PROVIDER", "grounded_fallback")
+
+    assert post_chat({"question": "What is my revenue?"}).status_code == 409
+
+    with database.connect() as connection:
+        database.initialize_schema(connection)
+    empty = post_chat({"question": "What is my revenue?"})
+    assert empty.status_code == 200
+    assert empty.json()["dataset"] is None and empty.json()["sources"] == []
+
+    database.seed_database()
+
+    # 1. Focused revenue question retrieves summary KPIs only.
+    rev = post_chat({"question": "What is my total revenue and average order value?"}).json()
+    assert rev["intents"] == ["summary"]
+    assert "USD 401.00" in rev["answer"] and "USD 44.56" in rev["answer"]
+    assert [s["key"] for s in rev["sources"]] == ["summary"]
+
+    # 2. Top products + category question cites exact SQL figures.
+    prod = post_chat({"question": "What are my top products and category share?"}).json()
+    assert set(prod["intents"]) == {"summary", "top_products", "category_breakdown"}
+    assert "Canvas bag" in prod["answer"] and "Accessories" in prod["answer"] and "37.4%" in prod["answer"]
+
+    # 3. 30-day forecast question retrieves forecast context and cites predicted revenue.
+    fc = post_chat({"question": "What is my 30-day sales forecast?"}).json()
+    assert "forecast" in fc["intents"]
+    assert any(s["key"] == "forecast" and "30-Day" in s["title"] for s in fc["sources"])
+    assert "30-day sales forecast" in fc["answer"]
+
+    # 4. Newly uploaded CSV data is immediately queryable via RAG.
+    csv_id = upload().json()["dataset_id"]
+    csv_chat = post_chat({
+        "question": "Summarize my top products and total revenue",
+        "dataset_id": csv_id,
+    }).json()
+    assert csv_chat["dataset"]["id"] == csv_id
+    assert "USD 147.35" in csv_chat["answer"] and "Desk lamp" in csv_chat["answer"]

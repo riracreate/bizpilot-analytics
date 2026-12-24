@@ -9,14 +9,17 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from .ai_rag import generate_rag_response, plan_retrieval
 from .database import (CHECK_SQL, DatasetNotFound, ProductConflict, SchemaNotReady, check_database,
                        fetch_analytics_summary, fetch_category_breakdown, fetch_revenue_trend,
-                       fetch_sales, fetch_top_products, import_csv, inspect_database, seed_database)
+                       fetch_sales, fetch_sales_forecast, fetch_top_products, import_csv,
+                       inspect_database, retrieve_rag_context, seed_database)
 from .csv_import import MAX_BYTES, parse_csv
-from .models import (AnalyticsSummary, CSVReport, CategoryBreakdownReport, DatabaseReport,
-                     RevenueTrendReport, SalesReport, SeedReport, TopProductsReport)
+from .models import (AIChatRequest, AIChatResponse, AnalyticsSummary, CSVReport,
+                     CategoryBreakdownReport, DatabaseReport, RevenueTrendReport,
+                     SalesForecastReport, SalesReport, SeedReport, TopProductsReport)
 
-app = FastAPI(title="BizPilot API", version="0.4.0")
+app = FastAPI(title="BizPilot API", version="0.6.0")
 
 
 @app.middleware("http")
@@ -162,3 +165,40 @@ def analytics_category_breakdown(
     """Return gross revenue and percentage share grouped by product category."""
     _validate_date_range(start_date, end_date)
     return fetch_category_breakdown(dataset_id, start_date, end_date)
+
+
+@app.get("/forecast/sales", response_model=SalesForecastReport)
+@app.get("/api/forecast/sales", response_model=SalesForecastReport)
+def forecast_sales(
+    dataset_id: int | None = Query(default=None, ge=1, le=2**63 - 1),
+    horizon: int = Query(default=7, description="Forecast horizon in days (7 or 30)."),
+):
+    """Predict future daily sales revenue (7 or 30 days) with confidence bounds and top-3 products."""
+    if horizon not in (7, 30):
+        raise HTTPException(status_code=422, detail="Forecast horizon must be 7 or 30 days.")
+    return fetch_sales_forecast(dataset_id, horizon)
+
+
+@app.post("/ai/chat", response_model=AIChatResponse)
+@app.post("/api/ai/chat", response_model=AIChatResponse)
+def ai_chat(payload: AIChatRequest):
+    """Answer sales questions with RAG: retrieve SQL facts -> augment prompt -> generate & cite."""
+    question = payload.question.strip()
+    if not question:
+        raise HTTPException(status_code=422, detail="Question cannot be blank.")
+    _validate_date_range(payload.start_date, payload.end_date)
+
+    # Step 1 (Retrieve plan): choose only the SQL summaries and forecasts relevant to the question.
+    plan = plan_retrieval(question)
+    # Step 2 (Retrieve): fetch grounded metrics in one read-only PostgreSQL transaction.
+    retrieved = retrieve_rag_context(
+        dataset_id=payload.dataset_id,
+        start_date=payload.start_date,
+        end_date=payload.end_date,
+        intents=plan["intents"],
+        forecast_horizon=plan["forecast_horizon"],
+        trend_granularity=plan["trend_granularity"],
+    )
+    # Steps 3 & 4 (Augment + Generate + Cite): send context to LLM (or grounded fallback) with sources.
+    history = [turn.model_dump() for turn in payload.history]
+    return generate_rag_response(question, retrieved, plan["intents"], history)

@@ -13,10 +13,14 @@ import {
   Monitor,
   RefreshCw,
   Server,
+  Sparkles,
+  TrendingUp,
 } from "lucide-react";
 import "./style.css";
+import { AiInsights } from "./AiInsights";
 import { AnalyticsDashboard } from "./AnalyticsDashboard";
 import { DatabaseResults } from "./DatabaseResults";
+import { SalesForecast } from "./SalesForecast";
 
 type Report = {
   status: "ok" | "unavailable";
@@ -27,7 +31,7 @@ type Report = {
 
 type Check = { report: Report | null; http: number | null; time: string; ms: number };
 type Layer = 0 | 1 | 2;
-type Page = "analytics" | "database";
+type Page = "analytics" | "forecast" | "ai" | "database";
 const icons = [Monitor, Server, Database];
 const names = ["React", "FastAPI", "PostgreSQL"];
 const labels = ["Frontend", "Backend", "Database"];
@@ -55,6 +59,8 @@ function App() {
   const [check, setCheck] = useState<Check | null>(null);
   const [layer, select] = useState<Layer>(2);
   const [analyticsRevision, setAnalyticsRevision] = useState(0);
+  const [forecastRevision, setForecastRevision] = useState(0);
+  const [aiRevision, setAiRevision] = useState(0);
   const [dbRevision, setDbRevision] = useState(0);
   const [selectedDatasetId, setSelectedDatasetId] = useState<number | undefined>(undefined);
   const [copied, setCopied] = useState(false);
@@ -66,20 +72,26 @@ function App() {
     setCopyError(false);
     setCheck(await runCheck());
     setAnalyticsRevision(value => value + 1);
+    setForecastRevision(value => value + 1);
+    setAiRevision(value => value + 1);
     setDbRevision(value => value + 1);
   }
   useEffect(() => { void refresh(); }, []);
 
-  // Keep the Analytics Dashboard and Database view synchronized whenever CSV data is imported or seeded.
+  // Keep Analytics, Forecasting, AI Insights, and Database views synchronized whenever CSV data changes.
   function handleAnalyticsDataChanged(datasetId?: number) {
     if (datasetId !== undefined) setSelectedDatasetId(datasetId);
     setAnalyticsRevision(value => value + 1);
+    setForecastRevision(value => value + 1);
+    setAiRevision(value => value + 1);
     setDbRevision(value => value + 1);
   }
 
   function handleDatabaseDataChanged(datasetId?: number) {
     if (datasetId !== undefined) setSelectedDatasetId(datasetId);
     setAnalyticsRevision(value => value + 1);
+    setForecastRevision(value => value + 1);
+    setAiRevision(value => value + 1);
   }
 
   const report = check?.report;
@@ -125,6 +137,20 @@ function App() {
           </button>
           <button
             type="button"
+            aria-current={page === "forecast" ? "page" : undefined}
+            onClick={() => setPage("forecast")}
+          >
+            <TrendingUp size={15} />Forecasting
+          </button>
+          <button
+            type="button"
+            aria-current={page === "ai" ? "page" : undefined}
+            onClick={() => setPage("ai")}
+          >
+            <Sparkles size={15} />AI Insights
+          </button>
+          <button
+            type="button"
             aria-current={page === "database" ? "page" : undefined}
             onClick={() => setPage("database")}
           >
@@ -150,6 +176,26 @@ function App() {
         <AnalyticsDashboard
           active={page === "analytics"}
           revision={analyticsRevision}
+          selectedDatasetId={selectedDatasetId}
+          onSelectDataset={setSelectedDatasetId}
+          onDataChanged={handleAnalyticsDataChanged}
+        />
+      </div>
+
+      <div hidden={page !== "forecast"}>
+        <SalesForecast
+          active={page === "forecast"}
+          revision={forecastRevision}
+          selectedDatasetId={selectedDatasetId}
+          onSelectDataset={setSelectedDatasetId}
+          onDataChanged={handleAnalyticsDataChanged}
+        />
+      </div>
+
+      <div hidden={page !== "ai"}>
+        <AiInsights
+          active={page === "ai"}
+          revision={aiRevision}
           selectedDatasetId={selectedDatasetId}
           onSelectDataset={setSelectedDatasetId}
           onDataChanged={handleAnalyticsDataChanged}
@@ -223,7 +269,15 @@ function App() {
       </div>
 
       <footer className="flex flex-wrap justify-between gap-2">
-        <span>{page === "analytics" ? "All metrics are calculated on the server in PostgreSQL." : "Select a layer above to follow the request."}</span>
+        <span>
+          {page === "analytics"
+            ? "All metrics are calculated on the server in PostgreSQL."
+            : page === "forecast"
+              ? "Forecasts are computed on the server with damped linear regression."
+              : page === "ai"
+                ? "AI responses are grounded via RAG in live PostgreSQL summaries and forecasts."
+                : "Select a layer above to follow the request."}
+        </span>
         <span>{report?.database === "PGlite" ? "Local database · PGlite" : "BizPilot · Development"}</span>
       </footer>
     </main>

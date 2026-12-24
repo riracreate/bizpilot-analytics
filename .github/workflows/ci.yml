@@ -48,13 +48,13 @@ jobs:
         run: python -m pip install --upgrade pip && pip install -r requirements.txt
 
       - name: Run isolated API unit tests
-        run: pytest -q
+        run: python -m pytest -q
 
       - name: Run live PostgreSQL SQL tests
         env:
           LIVE_DB: "1"
           BIZPILOT_DATABASE_URL: postgresql://bizpilot_ci:bizpilot_ci_password@127.0.0.1:5432/bizpilot_ci?sslmode=disable
-        run: pytest -q
+        run: python -m pytest -q
 
   frontend-build:
     name: Frontend Type-Check & Build

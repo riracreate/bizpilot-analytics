@@ -11,7 +11,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "node_modules/.bin"
 LOCAL = "127.0.0.1"
-use_pglite = not os.getenv("BIZPILOT_DATABASE_URL")
+use_pglite = not (os.getenv("BIZPILOT_DATABASE_URL") or os.getenv("DATABASE_URL"))
 
 
 def assert_free(port):

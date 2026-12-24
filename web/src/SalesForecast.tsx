@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { ReactNode, useEffect, useRef, useState } from "react";
 import {
   Activity,
+  ArrowUpRight,
   CircleAlert,
+  Database,
   FileUp,
   LoaderCircle,
   Minus,
@@ -22,7 +24,9 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { AnimatedValue } from "./AnimatedValue";
 import { CsvUpload } from "./CsvUpload";
+import { Page, RoamFrame, SystemHealth } from "./RoamFrame";
 
 type Dataset = { id: number; name: string; currency: string };
 type DatabaseReport = {
@@ -120,13 +124,7 @@ function compactAxis(value: number) {
 function methodLabel(method: ModelMethod) {
   if (method === "damped_linear_regression") return "Damped Linear Regression";
   if (method === "moving_average_baseline") return "Moving Average Baseline";
-  return "Awaiting sales history";
-}
-
-function trendLabel(direction: TrendDirection) {
-  if (direction === "up") return "Upward trend";
-  if (direction === "down") return "Downward trend";
-  return "Steady trend";
+  return "Awaiting history";
 }
 
 type TooltipProps = {
@@ -161,8 +159,6 @@ function ForecastTooltip({ active, payload, currency, confidenceLevel }: Tooltip
   );
 }
 
-// Merge historical actuals and future predictions into one chronological chart series.
-// Numeric values drive Recharts SVG layout only; displayed labels come verbatim from the API.
 function buildChartSeries(historical: HistoricalDay[], forecast: ForecastDay[]): ChartRow[] {
   const rows: ChartRow[] = historical.map((day, index) => {
     const isBridge = index === historical.length - 1 && forecast.length > 0;
@@ -173,7 +169,6 @@ function buildChartSeries(historical: HistoricalDay[], forecast: ForecastDay[]):
       actualLabel: day.actual_revenue,
       orders: day.orders,
       units: day.units,
-      // Connect the last actual day to the start of the dashed forecast line cleanly.
       forecastValue: isBridge ? actualNum : null,
       predictedLabel: null,
       lowerLabel: null,
@@ -205,12 +200,20 @@ export function SalesForecast({
   selectedDatasetId,
   onSelectDataset,
   onDataChanged,
+  page,
+  onSelectPage,
+  health,
+  alertBanner,
 }: {
   active?: boolean;
   revision: number;
   selectedDatasetId?: number;
   onSelectDataset: (datasetId: number) => void;
   onDataChanged: (datasetId?: number) => void;
+  page: Page;
+  onSelectPage: (page: Page) => void;
+  health: SystemHealth;
+  alertBanner?: ReactNode;
 }) {
   const [database, setDatabase] = useState<DatabaseReport | null>(null);
   const [report, setReport] = useState<SalesForecastReport | null>(null);
@@ -279,7 +282,7 @@ export function SalesForecast({
     try {
       const result = await request<{ dataset: Dataset }>("/api/database/seed", "POST");
       setSelectedSeries("all");
-      setNotice("Sample data loaded. Sales forecast generated from PostgreSQL history.");
+      setNotice("Sample data loaded. Sales forecast generated.");
       onDataChanged(result.dataset.id);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not seed sample data.");
@@ -290,19 +293,21 @@ export function SalesForecast({
 
   function handleCsvImported(datasetId: number) {
     setSelectedSeries("all");
-    setNotice(`CSV imported into dataset #${datasetId}. Forecast recalculated for the new dataset.`);
+    setShowUpload(false);
+    setNotice(`CSV imported into dataset #${datasetId}. Forecast recalculated.`);
     onDataChanged(datasetId);
   }
 
   const currency = report?.dataset?.currency ?? "USD";
+  const isEmptyDb = Boolean(database && (!database.schema_ready || database.datasets.length === 0));
   const activeProduct = selectedSeries === "all"
     ? null
     : report?.top_product_forecasts.find(item => String(item.product_id) === selectedSeries) ?? null;
 
   const activeHistorical = activeProduct ? activeProduct.historical : (report?.historical ?? []);
   const activeForecast = activeProduct ? activeProduct.forecast : (report?.forecast ?? []);
-  const activeProjectedTotal = activeProduct ? activeProduct.projected_total_revenue : (report?.projected_total_revenue ?? "0.00");
-  const activeProjectedDaily = activeProduct ? activeProduct.projected_daily_average : (report?.projected_daily_average ?? "0.00");
+  const activeProjectedTotal = activeProduct ? activeProduct.projected_total_revenue : (report?.projected_total_revenue ?? null);
+  const activeProjectedDaily = activeProduct ? activeProduct.projected_daily_average : (report?.projected_daily_average ?? null);
   const activeSlope = activeProduct ? activeProduct.daily_trend_slope : (report?.daily_trend_slope ?? "0.00");
   const activeDirection: TrendDirection = activeProduct ? activeProduct.trend_direction : (report?.trend_direction ?? "flat");
   const activeMethod: ModelMethod = activeProduct ? activeProduct.model_method : (report?.model_method ?? "insufficient_data");
@@ -310,39 +315,250 @@ export function SalesForecast({
   const chartData = buildChartSeries(activeHistorical, activeForecast);
   const splitDate = activeHistorical.length > 0 ? activeHistorical[activeHistorical.length - 1].date : undefined;
 
-  return (
-    <div className="analytics-page" aria-busy={busy || seeding}>
-      <div className="heading flex flex-wrap items-center justify-between gap-4">
+  const leftStage = (
+    <div className="stage-stack view-stage" aria-busy={busy || seeding}>
+      {alertBanner}
+      {error && <div className="problem-dark" role="alert"><CircleAlert size={17} />{error}</div>}
+      {notice && <div className="notice-dark reveal-card" role="status"><i />{notice}</div>}
+
+      <div className="stage-heading-row">
         <div>
-          <small>Phase 05 / ML &amp; Forecasting</small>
-          <h1>Sales forecast</h1>
-          <p className="page-subtitle">
-            Fast server-side revenue projections with prediction bounds and top-product forecasts.
+          <h1 className="stage-title">Sales forecast</h1>
+          <p className="stage-sub">
+            {methodLabel(activeMethod)} · {report?.confidence_level ?? 80}% prediction interval
           </p>
         </div>
-        <div className="database-actions">
-          <button
-            className="secondary"
-            type="button"
-            disabled={busy || seeding || uploading}
-            onClick={() => { setNotice(""); void load(selectedDatasetId, horizon); }}
-          >
-            <RefreshCw size={15} className={busy ? "animate-spin" : ""} />Refresh
-          </button>
-          <button
-            className="action"
-            type="button"
-            disabled={seeding}
-            onClick={() => setShowUpload(open => !open)}
-          >
-            {showUpload ? <X size={16} /> : <FileUp size={16} />}
-            {showUpload ? "Close CSV upload" : "Upload CSV"}
-          </button>
+        <div className="stage-pills-inline">
+          <label className="glass-select-wrap" aria-label="Forecast horizon">
+            <select
+              aria-label="Forecast horizon"
+              value={horizon}
+              disabled={busy || uploading}
+              onChange={event => setHorizon(Number(event.target.value) as 7 | 30)}
+            >
+              <option value={7}>Next 7 days</option>
+              <option value={30}>Next 30 days</option>
+            </select>
+          </label>
+          {activeProduct && (
+            <button
+              type="button"
+              className="amber-pill-btn"
+              onClick={() => setSelectedSeries("all")}
+            >
+              View all sales
+            </button>
+          )}
         </div>
       </div>
 
+      {isEmptyDb ? (
+        <section className="callout-white reveal-card">
+          <div className="callout-top">
+            <div>
+              <h2>No sales history to forecast</h2>
+              <p className="callout-sub">Seed sample data or import a CSV to predict 7-day and 30-day revenue.</p>
+            </div>
+            <span className="status-mint"><i />Ready</span>
+          </div>
+          <div className="database-actions mt-4">
+            <button className="dark-pill-btn" type="button" disabled={seeding} onClick={() => void handleSeed()}>
+              {seeding ? <LoaderCircle size={14} className="animate-spin" /> : null}
+              Seed sample data
+            </button>
+            <button className="stone-pill-btn" type="button" onClick={() => setShowUpload(true)}>
+              <FileUp size={14} />Upload CSV
+            </button>
+          </div>
+        </section>
+      ) : (
+        <>
+          {/* Floating Crisp-White Forecast Callout Card */}
+          <section className="callout-white stagger-1" aria-label="Forecast KPIs">
+            <div className="callout-top">
+              <div>
+                <h2 className="callout-title">
+                  {activeProduct ? `${activeProduct.product} (${activeProduct.category})` : (report?.dataset?.name ?? "Overall sales")}
+                </h2>
+                <p className="callout-sub">
+                  Calibrated on {report?.history_days ?? 0} calendar days · {horizon}-day projection
+                </p>
+              </div>
+              <span className="status-mint"><i />{report?.confidence_level ?? 80}% Band</span>
+            </div>
+
+            <div className="callout-kpi-row">
+              <div className="kpi-pill-block">
+                <span className="kpi-micro-label">Projected {horizon}d</span>
+                <div className="kpi-pill kpi-pill-amber">
+                  <Sparkles size={14} />
+                  <strong>
+                    <AnimatedValue value={report ? activeProjectedTotal : null} prefix={`${currency} `} />
+                  </strong>
+                </div>
+              </div>
+
+              <div className="kpi-pill-block">
+                <span className="kpi-micro-label">Daily average</span>
+                <div className="kpi-pill kpi-pill-stone">
+                  <Activity size={14} />
+                  <strong>
+                    <AnimatedValue value={report ? activeProjectedDaily : null} prefix={`${currency} `} suffix="/d" />
+                  </strong>
+                </div>
+              </div>
+
+              <div className="kpi-pill-block">
+                <span className="kpi-micro-label">Trend slope</span>
+                <div className="kpi-pill kpi-pill-stone">
+                  {activeDirection === "up" ? <TrendingUp size={14} />
+                    : activeDirection === "down" ? <TrendingDown size={14} />
+                      : <Minus size={14} />}
+                  <strong>{signedMoney(activeSlope, currency)}/d</strong>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Glowing Amber Actual → Dashed White Forecast ComposedChart (echoing Roam's map route!) */}
+          <section className="stage-glass-card stagger-2" aria-labelledby="forecast-chart-title">
+            <div className="glass-card-head">
+              <div>
+                <h2 id="forecast-chart-title">
+                  {activeProduct ? `${activeProduct.product} — ` : "Overall "}
+                  actual vs. {horizon}-day forecast
+                </h2>
+                <p>Solid amber shows actual sales; dashed white projects future revenue inside the 80% band</p>
+              </div>
+              <div className="dark-inline-legend" aria-hidden="true">
+                <span><i className="sw-actual" />Actual</span>
+                <span><i className="sw-forecast" />Forecast</span>
+                <span><i className="sw-band" />80% band</span>
+              </div>
+            </div>
+
+            <div className="chart-box">
+              <ResponsiveContainer width="100%" height={305}>
+                <ComposedChart data={chartData} margin={{ top: 14, right: 20, left: -4, bottom: 6 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" vertical={false} />
+                  <XAxis
+                    dataKey="date"
+                    minTickGap={26}
+                    tick={{ fill: "#9ca3a0", fontSize: 11.5 }}
+                    tickLine={false}
+                    axisLine={{ stroke: "rgba(255,255,255,0.12)" }}
+                  />
+                  <YAxis
+                    tickFormatter={compactAxis}
+                    tick={{ fill: "#9ca3a0", fontSize: 11.5 }}
+                    tickLine={false}
+                    axisLine={false}
+                    width={50}
+                  />
+                  <Tooltip
+                    content={(props) => (
+                      <ForecastTooltip
+                        {...props}
+                        currency={currency}
+                        confidenceLevel={report?.confidence_level ?? 80}
+                      />
+                    )}
+                  />
+                  {splitDate && (
+                    <ReferenceLine
+                      x={splitDate}
+                      stroke="rgba(245,183,59,0.55)"
+                      strokeDasharray="3 3"
+                      label={{ value: "Forecast →", position: "insideTopRight", fill: "#F5B73B", fontSize: 11 }}
+                    />
+                  )}
+                  <Area
+                    type="monotone"
+                    dataKey="confidenceRange"
+                    name="Confidence interval"
+                    fill="#F5B73B"
+                    fillOpacity={0.18}
+                    stroke="none"
+                    isAnimationActive={false}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="actualValue"
+                    name="Actual sales"
+                    stroke="#F5B73B"
+                    strokeWidth={3}
+                    connectNulls={false}
+                    dot={horizon === 7 ? { r: 4.5, fill: "#F5B73B", stroke: "#181b1c", strokeWidth: 2 } : { r: 2.5, fill: "#F5B73B" }}
+                    activeDot={{ r: 6.5, fill: "#F5B73B", stroke: "#ffffff", strokeWidth: 3 }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="forecastValue"
+                    name="Forecasted sales"
+                    stroke="#FFFFFF"
+                    strokeWidth={2.6}
+                    strokeDasharray="6 4"
+                    connectNulls={false}
+                    dot={horizon === 7 ? { r: 3.5, fill: "#FFFFFF", stroke: "#F5B73B", strokeWidth: 2 } : false}
+                    activeDot={{ r: 6.5, fill: "#FFFFFF", stroke: "#F5B73B", strokeWidth: 3 }}
+                  />
+                </ComposedChart>
+              </ResponsiveContainer>
+            </div>
+            <p className="glass-footnote">
+              Closed-form linear regression shrinks noisy short-history slopes toward the mean and applies
+              exponential damping (0.85) so 30-day projections taper smoothly. Lower bounds clamp at 0.00.
+            </p>
+          </section>
+        </>
+      )}
+    </div>
+  );
+
+  const rightPanel = (
+    <div className="panel-stack view-stage">
+      <div className="panel-topbar">
+        <label className="white-pill-select" aria-label="Select dataset">
+          <Database size={15} />
+          <select
+            value={report?.dataset?.id ?? selectedDatasetId ?? ""}
+            disabled={busy || uploading || !database?.datasets.length}
+            onChange={event => {
+              setNotice("");
+              onSelectDataset(Number(event.target.value));
+            }}
+          >
+            {(database?.datasets ?? []).map(dataset => (
+              <option key={dataset.id} value={dataset.id}>
+                {dataset.name} ({dataset.currency})
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <button
+          type="button"
+          className="white-circle-btn"
+          title="Upload CSV"
+          aria-label="Upload CSV"
+          onClick={() => setShowUpload(open => !open)}
+        >
+          {showUpload ? <X size={16} /> : <FileUp size={16} />}
+        </button>
+
+        <button
+          type="button"
+          className="dark-circle-btn"
+          title="Ask AI about this forecast"
+          aria-label="Ask AI about this forecast"
+          onClick={() => onSelectPage("ai")}
+        >
+          <ArrowUpRight size={16} />
+        </button>
+      </div>
+
       {showUpload && (
-        <div className="analytics-upload-drawer">
+        <div className="panel-white-card reveal-card">
           <CsvUpload
             disabled={busy || seeding}
             onBusyChange={setUploading}
@@ -351,320 +567,123 @@ export function SalesForecast({
         </div>
       )}
 
-      {notice && <p className="healthy analytics-notice" role="status"><i />{notice}</p>}
-      {error && <div className="problem" role="alert"><CircleAlert size={18} />{error}</div>}
-
-      {database && (!database.schema_ready || database.datasets.length === 0) ? (
-        <section className="panel analytics-empty-card">
-          <div className="empty-state">
-            <strong>
-              {!database.schema_ready
-                ? "Your database is connected, but no sales tables exist yet."
-                : "No sales datasets are available to forecast yet."}
-            </strong>
-            <p>
-              Upload a sales CSV or seed the fictional sample dataset to project future 7-day and 30-day revenue.
-            </p>
-            <div className="database-actions mt-4">
-              <button className="action" type="button" disabled={seeding || uploading} onClick={() => void handleSeed()}>
-                {seeding ? <LoaderCircle size={15} className="animate-spin" /> : null}
-                Seed sample data
-              </button>
-              <button className="secondary" type="button" onClick={() => setShowUpload(true)}>
-                <FileUp size={15} />Upload a CSV
-              </button>
-            </div>
+      <div className="panel-entity-head">
+        <div>
+          <h2 className="panel-title">Forecast model</h2>
+          <div className="entity-badges">
+            <span className="amber-id-pill">Next {horizon} days · {currency}</span>
+            <button
+              type="button"
+              className="reset-chip"
+              disabled={busy}
+              onClick={() => void load(selectedDatasetId, horizon)}
+            >
+              <RefreshCw size={11} className={busy ? "animate-spin" : ""} />Recalculate
+            </button>
           </div>
-        </section>
-      ) : (
-        <>
-          {/* Forecast Controls Toolbar */}
-          <section className="analytics-toolbar" aria-label="Forecast controls">
-            <div className="toolbar-group">
-              <label className="filter-field dataset-field">
-                <span>Dataset</span>
-                <select
-                  value={report?.dataset?.id ?? selectedDatasetId ?? ""}
-                  disabled={busy || uploading || !database?.datasets.length}
-                  onChange={event => {
-                    setNotice("");
-                    onSelectDataset(Number(event.target.value));
-                  }}
-                >
-                  {(database?.datasets ?? []).map(dataset => (
-                    <option key={dataset.id} value={dataset.id}>
-                      {dataset.name} ({dataset.currency})
-                    </option>
-                  ))}
-                </select>
-              </label>
+        </div>
+      </div>
 
-              <label className="filter-field">
-                <span>Forecast horizon</span>
-                <select
-                  aria-label="Forecast horizon"
-                  value={horizon}
-                  disabled={busy || uploading}
-                  onChange={event => setHorizon(Number(event.target.value) as 7 | 30)}
-                >
-                  <option value={7}>Next 7 days</option>
-                  <option value={30}>Next 30 days</option>
-                </select>
-              </label>
+      {/* Crisp White Run-Rate Comparison Card (mirroring Roam's "Last ride" card) */}
+      <section className="panel-white-card stagger-2">
+        <div className="white-card-top">
+          <span className="white-card-label">Run-rate shift</span>
+          <span className="time-pill">
+            {report ? `${report.history_days}d window` : "—"}
+          </span>
+        </div>
 
-              <label className="filter-field">
-                <span>Target series</span>
-                <select
-                  aria-label="Forecast target series"
-                  value={selectedSeries}
-                  disabled={busy || uploading || !report}
-                  onChange={event => setSelectedSeries(event.target.value)}
-                >
-                  <option value="all">All sales (overall)</option>
-                  {(report?.top_product_forecasts ?? []).map((item, idx) => (
-                    <option key={item.product_id} value={String(item.product_id)}>
-                      #{idx + 1} {item.product}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
+        <div className="timeline-track mt-3" aria-hidden="true">
+          <span className="tl-dot" />
+          <span className="tl-line" />
+          <span className="tl-badge">
+            {activeDirection === "up" ? <TrendingUp size={13} />
+              : activeDirection === "down" ? <TrendingDown size={13} />
+                : <Minus size={13} />}
+          </span>
+          <span className="tl-line" />
+          <span className="tl-dot" />
+        </div>
 
-            <div className="toolbar-meta">
-              {report ? (
-                <span className="data-note">
-                  Model: <strong>{methodLabel(activeMethod)}</strong> ·{" "}
-                  <strong>{report.confidence_level}%</strong> prediction band ·{" "}
-                  calibrated on <strong>{report.history_days}</strong> calendar{" "}
-                  {report.history_days === 1 ? "day" : "days"} ({report.recorded_days} with sales)
-                </span>
-              ) : busy ? (
-                <span className="loading"><LoaderCircle size={14} className="animate-spin" />Computing forecast…</span>
-              ) : null}
-            </div>
-          </section>
+        <div className="runrate-endpoints">
+          <div>
+            <small>Historical avg</small>
+            <strong>{report ? `${money(report.historical_daily_average, currency)}/d` : "—"}</strong>
+          </div>
+          <div className="text-right">
+            <small>Projected avg</small>
+            <strong>{report && activeProjectedDaily ? `${money(activeProjectedDaily, currency)}/d` : "—"}</strong>
+          </div>
+        </div>
+      </section>
 
-          {/* Top 3 Forecast KPI Cards */}
-          <section className="kpi-grid" aria-label="Forecast metrics">
-            {/* Projected Total Revenue: sum of daily predicted revenues across the 7-day or 30-day horizon */}
-            <article className="kpi-card">
-              <div className="kpi-head">
-                <span>Projected {horizon}-Day Revenue</span>
-                <span className="kpi-icon kpi-icon-purple"><Sparkles size={18} /></span>
+      {/* Stacked Matte Charcoal Cards — Interactive Top 3 Product Forecasts */}
+      <div className="journeys-header">
+        <div className="journeys-title">
+          <h3>Top 3 product forecasts</h3>
+          <span>{report?.top_product_forecasts.length ?? 0}</span>
+        </div>
+        {activeProduct && (
+          <button type="button" className="view-all-pill" onClick={() => setSelectedSeries("all")}>
+            View all
+          </button>
+        )}
+      </div>
+
+      <div className="charcoal-stack">
+        {(report?.top_product_forecasts ?? []).map((item, idx) => {
+          const isSelected = selectedSeries === String(item.product_id);
+          return (
+            <button
+              key={item.product_id}
+              type="button"
+              className={`charcoal-card stagger-3 ${isSelected ? "is-selected" : ""}`}
+              aria-pressed={isSelected}
+              onClick={() => setSelectedSeries(isSelected ? "all" : String(item.product_id))}
+            >
+              <div className="cc-left">
+                <span className="cc-rank">#{idx + 1}</span>
+                <span className="cc-cat">{item.category}</span>
               </div>
-              <strong className="kpi-value">
-                {report ? money(activeProjectedTotal, currency) : "—"}
-              </strong>
-              <p className="kpi-caption">
-                {activeProduct ? `${activeProduct.product} · ` : "All sales · "}
-                Sum of predicted daily revenue
-              </p>
-            </article>
-
-            {/* Projected Daily Average: expected revenue per calendar day over the selected horizon */}
-            <article className="kpi-card">
-              <div className="kpi-head">
-                <span>Projected Daily Average</span>
-                <span className="kpi-icon kpi-icon-blue"><Activity size={18} /></span>
-              </div>
-              <strong className="kpi-value">
-                {report ? `${money(activeProjectedDaily, currency)}/d` : "—"}
-              </strong>
-              <p className="kpi-caption">
-                {activeProduct
-                  ? `Historical total: ${money(activeProduct.historical_revenue, currency)}`
-                  : report ? `Historical daily avg: ${money(report.historical_daily_average, currency)}/d` : "Daily run rate"}
-              </p>
-            </article>
-
-            {/* Detected Trend: estimated daily slope from OLS linear fit */}
-            <article className="kpi-card">
-              <div className="kpi-head">
-                <span>Detected Trend</span>
-                <span className={`kpi-icon ${activeDirection === "down" ? "kpi-icon-rose" : "kpi-icon-teal"}`}>
-                  {activeDirection === "up" ? <TrendingUp size={18} />
-                    : activeDirection === "down" ? <TrendingDown size={18} />
-                      : <Minus size={18} />}
-                </span>
-              </div>
-              <strong className="kpi-value">
-                {report ? trendLabel(activeDirection) : "—"}
-              </strong>
-              <p className="kpi-caption">
-                {report
-                  ? `Estimated slope: ${signedMoney(activeSlope, currency)} / day (damped)`
-                  : "Calibrating trend"}
-              </p>
-            </article>
-          </section>
-
-          {report && report.historical.length === 0 ? (
-            <section className="panel analytics-empty-card">
-              <div className="empty-state">
-                <strong>This dataset has no sales rows yet.</strong>
-                <p>Import a sales CSV to generate a 7-day or 30-day revenue forecast.</p>
-              </div>
-            </section>
-          ) : (
-            <>
-              {/* Actual vs Forecast Line Chart + Confidence Interval Band */}
-              <section className="chart-card chart-card-wide" aria-labelledby="forecast-chart-title">
-                <div className="chart-header">
-                  <div>
-                    <h2 id="forecast-chart-title">
-                      {activeProduct ? `${activeProduct.product} — ` : "Overall "}
-                      actual vs. {horizon}-day forecast
-                    </h2>
-                    <p className="data-note">
-                      Solid blue shows recorded daily sales; dashed purple projects future revenue with an{" "}
-                      {report?.confidence_level ?? 80}% confidence band.
-                    </p>
-                  </div>
-                  <div className="forecast-legend-row">
-                    {activeProduct && (
-                      <button
-                        type="button"
-                        className="secondary"
-                        onClick={() => setSelectedSeries("all")}
-                      >
-                        View all sales
-                      </button>
-                    )}
-                    <div className="chart-inline-legend" aria-hidden="true">
-                      <span><i className="swatch-actual" />Actual</span>
-                      <span><i className="swatch-forecast" />Forecast</span>
-                      <span><i className="swatch-band" />{report?.confidence_level ?? 80}% band</span>
-                    </div>
-                  </div>
+              <div className="cc-right">
+                <div className="cc-top-row">
+                  <span className="cc-meta">{horizon}d proj</span>
+                  <span className={`cc-trend-pill is-${item.trend_direction}`}>
+                    {item.trend_direction === "up" ? "Rising"
+                      : item.trend_direction === "down" ? "Softening" : "Steady"}
+                  </span>
+                  <strong className="cc-money">{money(item.projected_total_revenue, currency)}</strong>
                 </div>
-
-                <div className="chart-box">
-                  <ResponsiveContainer width="100%" height={320}>
-                    <ComposedChart data={chartData} margin={{ top: 12, right: 22, left: 4, bottom: 8 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#e6ecf5" vertical={false} />
-                      <XAxis
-                        dataKey="date"
-                        minTickGap={26}
-                        tick={{ fill: "#53617b", fontSize: 12 }}
-                        tickLine={false}
-                        axisLine={{ stroke: "#dce3ed" }}
-                      />
-                      <YAxis
-                        tickFormatter={compactAxis}
-                        tick={{ fill: "#53617b", fontSize: 12 }}
-                        tickLine={false}
-                        axisLine={false}
-                        width={56}
-                      />
-                      <Tooltip
-                        content={(props) => (
-                          <ForecastTooltip
-                            {...props}
-                            currency={currency}
-                            confidenceLevel={report?.confidence_level ?? 80}
-                          />
-                        )}
-                      />
-                      {splitDate && (
-                        <ReferenceLine
-                          x={splitDate}
-                          stroke="#94a3b8"
-                          strokeDasharray="3 3"
-                          label={{ value: "Forecast →", position: "insideTopRight", fill: "#64748b", fontSize: 11 }}
-                        />
-                      )}
-                      <Area
-                        type="monotone"
-                        dataKey="confidenceRange"
-                        name="Confidence interval"
-                        fill="#7c3aed"
-                        fillOpacity={0.14}
-                        stroke="none"
-                        isAnimationActive={false}
-                      />
-                      <Line
-                        type="monotone"
-                        dataKey="actualValue"
-                        name="Actual sales"
-                        stroke="#214ce4"
-                        strokeWidth={2.5}
-                        connectNulls={false}
-                        dot={horizon === 7 ? { r: 4, fill: "#214ce4", stroke: "#ffffff", strokeWidth: 2 } : { r: 2.5, fill: "#214ce4" }}
-                        activeDot={{ r: 6, fill: "#214ce4", stroke: "#dce6ff", strokeWidth: 4 }}
-                      />
-                      <Line
-                        type="monotone"
-                        dataKey="forecastValue"
-                        name="Forecasted sales"
-                        stroke="#7c3aed"
-                        strokeWidth={2.5}
-                        strokeDasharray="6 4"
-                        connectNulls={false}
-                        dot={horizon === 7 ? { r: 3.5, fill: "#7c3aed", stroke: "#ffffff", strokeWidth: 2 } : false}
-                        activeDot={{ r: 6, fill: "#7c3aed", stroke: "#ede9fe", strokeWidth: 4 }}
-                      />
-                    </ComposedChart>
-                  </ResponsiveContainer>
+                <div className="cc-timeline" aria-hidden="true">
+                  <i className="cc-dot" />
+                  <span className="cc-bar" />
+                  <span className="cc-icon">
+                    {item.trend_direction === "up" ? <TrendingUp size={11} />
+                      : item.trend_direction === "down" ? <TrendingDown size={11} />
+                        : <Minus size={11} />}
+                  </span>
+                  <span className="cc-bar" />
+                  <i className="cc-dot" />
                 </div>
-
-                <p className="data-note mt-3">
-                  Method note: Closed-form linear regression estimates the daily trend from calendar-aligned
-                  history, shrinks noisy short-history slopes toward the mean, and applies a damping factor (0.85)
-                  so 30-day forecasts taper smoothly. Bounds use in-sample residual error clamped at zero.
-                </p>
-              </section>
-
-              {/* Top 3 Product Forecasts */}
-              {report && report.top_product_forecasts.length > 0 && (
-                <section className="chart-card" aria-labelledby="product-forecasts-title">
-                  <div className="chart-header">
-                    <div>
-                      <h2 id="product-forecasts-title">Top 3 product forecasts ({horizon} days)</h2>
-                      <p className="data-note">
-                        Click a product card to inspect its individual actual vs. predicted chart above.
-                      </p>
-                    </div>
-                  </div>
-                  <div className="product-forecast-grid">
-                    {report.top_product_forecasts.map((item, idx) => {
-                      const isSelected = selectedSeries === String(item.product_id);
-                      return (
-                        <button
-                          key={item.product_id}
-                          type="button"
-                          className={`product-forecast-card ${isSelected ? "is-selected" : ""}`}
-                          aria-pressed={isSelected}
-                          onClick={() => setSelectedSeries(isSelected ? "all" : String(item.product_id))}
-                        >
-                          <div className="pf-top">
-                            <span className="pf-rank">#{idx + 1} · {item.category}</span>
-                            <span className={`pf-trend pf-trend-${item.trend_direction}`}>
-                              {item.trend_direction === "up" ? <TrendingUp size={13} />
-                                : item.trend_direction === "down" ? <TrendingDown size={13} />
-                                  : <Minus size={13} />}
-                              {item.trend_direction === "up" ? "Rising"
-                                : item.trend_direction === "down" ? "Softening" : "Steady"}
-                            </span>
-                          </div>
-                          <strong>{item.product}</strong>
-                          <div className="pf-metric">
-                            <span>Projected {horizon}d</span>
-                            <b>{money(item.projected_total_revenue, currency)}</b>
-                          </div>
-                          <div className="pf-sub">
-                            <span>{money(item.projected_daily_average, currency)}/day avg</span>
-                            <span>Actual: {money(item.historical_revenue, currency)}</span>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
-              )}
-            </>
-          )}
-        </>
-      )}
+                <div className="cc-bottom-row">
+                  <strong>{item.product}</strong>
+                  <span>Actual {money(item.historical_revenue, currency)}</span>
+                </div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
     </div>
+  );
+
+  return (
+    <RoamFrame
+      page={page}
+      onSelectPage={onSelectPage}
+      health={health}
+      left={leftStage}
+      right={rightPanel}
+    />
   );
 }

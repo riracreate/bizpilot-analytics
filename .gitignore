@@ -1,7 +1,12 @@
-# Local settings, Python environment and test caches
+# Local settings, secrets, Python environment and test caches
 .env
 .env.*
 !.env.example
+docker-compose.override.yml
+*.pem
+*.key
+*.p12
+*.pfx
 .venv/
 __pycache__/
 .pytest_cache/
@@ -15,8 +20,12 @@ dist/
 *.tsbuildinfo
 npm-debug.log*
 
-# Project-only PostgreSQL cluster, local data and runtime logs
+# Project-only PostgreSQL cluster, local/raw business data and runtime logs
 .local/
 uploads/
+*.csv
+!web/public/sales-example.csv
+*.sqlite
+*.db
 *.log
 .DS_Store

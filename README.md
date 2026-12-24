@@ -185,7 +185,55 @@ Tests cover health, validation, CSV parsing and cleaning, preview without writes
 
 The default database is PGlite, an embedded PostgreSQL build listening at `127.0.0.1:55432`. Its data lives in `.local/pglite/` and stays out of Git. This development server does not enforce password authentication. Use fictional data and keep it on loopback. The app has no authentication layer and is intended for the local single-user workspace.
 
-To use a separate PostgreSQL server, set `BIZPILOT_DATABASE_URL` in the launching shell before starting; the launcher then skips PGlite. Application tables live in the `public` schema; schema selection and SQL timeouts are scoped to each transaction. Keep credentials and real business data out of source files. No `.env` file is needed or loaded. The launcher also uses ports 5173 (Vite) and 8000 (FastAPI).
+To use a separate PostgreSQL server, set `BIZPILOT_DATABASE_URL` (or `DATABASE_URL`) in the launching shell before starting; the launcher then skips PGlite. Application tables live in the `public` schema; schema selection and SQL timeouts are scoped to each transaction. Keep credentials and real business data out of source files. The launcher also uses ports 5173 (Vite) and 8000 (FastAPI).
+
+## Run with Docker
+
+You can start the entire stack—**PostgreSQL 16**, **FastAPI backend**, and **React frontend (served via Nginx)**—with one command:
+
+```sh
+# Optional: copy .env.example to .env if you want to customize ports, DB credentials, or LLM API keys.
+cp .env.example .env
+
+# Build and start PostgreSQL, FastAPI, and Nginx/React together
+docker compose up --build
+```
+
+Once healthy:
+- Open the app at **[http://localhost:8080](http://localhost:8080)** (Analytics Dashboard, Sales Forecasting, AI Insights, and CSV Upload).
+- Open interactive FastAPI docs at **[http://localhost:8080/docs](http://localhost:8080/docs)** (or `http://localhost:8000/docs`).
+- Click **Seed sample data** or **Upload CSV** to initialize the tables inside PostgreSQL. Data is persisted in the `pgdata` Docker volume across restarts.
+
+Useful Docker commands:
+
+```sh
+docker compose up -d --build   # start in the background
+docker compose logs -f         # stream service logs
+docker compose down            # stop containers (keeps PostgreSQL volume)
+docker compose down -v         # stop containers AND wipe local PostgreSQL data
+```
+
+### Environment variables (Database & AI)
+
+All secrets and connection settings come from environment variables—never hardcode keys or commit `.env`:
+
+| Variable | Purpose |
+| --- | --- |
+| `BIZPILOT_DATABASE_URL` or `DATABASE_URL` | PostgreSQL connection URL (automatically normalized if `postgres://` is provided by a cloud host). Falls back to local PGlite when unset. |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Credentials used by the `db` container in [docker-compose.yml](docker-compose.yml) (defaults to `bizpilot`). |
+| `FRONTEND_PORT` / `API_PORT` | Host ports exposed by Docker Compose (defaults: `8080` and `8000`). |
+| `OPENAI_API_KEY` / `OPENAI_MODEL` | Optional OpenAI credentials for Phase 6 AI Insights (default model: `gpt-4o-mini`). |
+| `GROQ_API_KEY` / `GROQ_MODEL` | Optional Groq credentials for Phase 6 AI Insights (default model: `llama-3.3-70b-versatile`). |
+| `BIZPILOT_LLM_BASE_URL` / `BIZPILOT_LLM_MODEL` | Optional local OpenAI-compatible LLM (e.g., Ollama at `http://host.docker.internal:11434/v1` from Docker). When no LLM is configured, AI Insights uses its grounded local SQL responder. |
+
+## CI/CD and cloud deployment
+
+- **GitHub Actions** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs automatically on every push and pull request to `main`:
+  1. Runs isolated FastAPI unit tests and full **live PostgreSQL SQL tests** against a `postgres:16-alpine` service container.
+  2. Type-checks and builds the React frontend (`npm run build`).
+  3. Validates `docker compose config` and builds both [Dockerfile.backend](Dockerfile.backend) and [Dockerfile.frontend](Dockerfile.frontend).
+  4. On pushes to `main`, triggers an optional Render deploy hook if the `RENDER_DEPLOY_HOOK_URL` repository secret is configured.
+- **Deploy to Render (free tier)**: Connect this GitHub repository in Render (**New → Blueprint**) using [render.yaml](render.yaml). Render provisions PostgreSQL, deploys both Docker containers, injects `DATABASE_URL` automatically, and gives you a Deploy Hook URL to store as `RENDER_DEPLOY_HOOK_URL` in GitHub Secrets for automatic deploys after CI passes.
 
 ## Learning exercise
 

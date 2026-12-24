@@ -1,8 +1,6 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  ArrowUpRight,
-  BarChart3,
   Check,
   ChevronRight,
   CircleAlert,
@@ -13,13 +11,12 @@ import {
   Monitor,
   RefreshCw,
   Server,
-  Sparkles,
-  TrendingUp,
 } from "lucide-react";
 import "./style.css";
 import { AiInsights } from "./AiInsights";
 import { AnalyticsDashboard } from "./AnalyticsDashboard";
 import { DatabaseResults } from "./DatabaseResults";
+import { NAV_ITEMS, Page, RoamFrame, SystemHealth } from "./RoamFrame";
 import { SalesForecast } from "./SalesForecast";
 
 type Report = {
@@ -31,13 +28,12 @@ type Report = {
 
 type Check = { report: Report | null; http: number | null; time: string; ms: number };
 type Layer = 0 | 1 | 2;
-type Page = "analytics" | "forecast" | "ai" | "database";
+
 const icons = [Monitor, Server, Database];
 const names = ["React", "FastAPI", "PostgreSQL"];
 const labels = ["Frontend", "Backend", "Database"];
 const files = ["web/src/main.tsx", "server/main.py", "server/database.py"];
 
-// The connection check stays separate from schema readiness and sales queries.
 async function runCheck(): Promise<Check> {
   const start = performance.now();
   let report: Report | null = null;
@@ -48,7 +44,7 @@ async function runCheck(): Promise<Check> {
     const payload = await response.json();
     if (payload?.status === "ok" || payload?.status === "unavailable") report = payload;
   } catch {
-    // A network failure or Vite proxy error is different from a database error.
+    // A network failure or proxy error is distinct from a database error.
   }
   const time = new Date().toLocaleTimeString("en-GB");
   return { report, http, time, ms: Math.round(performance.now() - start) };
@@ -78,7 +74,22 @@ function App() {
   }
   useEffect(() => { void refresh(); }, []);
 
-  // Keep Analytics, Forecasting, AI Insights, and Database views synchronized whenever CSV data changes.
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+      const match = NAV_ITEMS.find(item => item.shortcut === event.key);
+      if (match) setPage(match.id);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, [page]);
+
   function handleAnalyticsDataChanged(datasetId?: number) {
     if (datasetId !== undefined) setSelectedDatasetId(datasetId);
     setAnalyticsRevision(value => value + 1);
@@ -101,9 +112,9 @@ function App() {
   const states = ["Running", !check ? "Checking" : report ? "Online" : "Offline",
     !check ? "Checking" : ok ? "Connected" : report ? "Offline" : "Unknown"];
   const text = [
-    "React sends a GET request to the API. Vite forwards it to FastAPI on port 8000. The response updates the status you see above.",
-    "FastAPI receives the request, checks the database and returns JSON. A result of 1 means the database answered the test query.",
-    "The connection query confirms PostgreSQL can respond. Below, import a sales CSV or seed a fictional dataset, then explore summaries calculated by SQL.",
+    "React sends a GET request to the API. Vite or Nginx forwards it to FastAPI. The response updates the status beacon.",
+    "FastAPI receives the request, checks PostgreSQL and returns JSON. A result of 1 confirms the probe query succeeded.",
+    "PostgreSQL answers SELECT 1 and executes all server-side sales aggregations, forecasts, and RAG retrievals.",
   ];
   const code = [
     'const response = await fetch("/api/health");\nconst data = await response.json();',
@@ -119,59 +130,99 @@ function App() {
     } catch { setCopyError(true); }
   }
 
-  return <>
-    <header className="border-b border-slate-200 bg-white">
-      <div className="wrap topbar">
-        <div className="flex items-center gap-2.5">
-          <img src="/mark.svg" alt="" width="33" height="33" />
-          <strong className="text-[21px] tracking-[-.05em]">BizPilot</strong>
-          <span className="env">Local development</span>
-        </div>
-        <nav className="page-nav" aria-label="Primary">
-          <button
-            type="button"
-            aria-current={page === "analytics" ? "page" : undefined}
-            onClick={() => setPage("analytics")}
-          >
-            <BarChart3 size={15} />Analytics
-          </button>
-          <button
-            type="button"
-            aria-current={page === "forecast" ? "page" : undefined}
-            onClick={() => setPage("forecast")}
-          >
-            <TrendingUp size={15} />Forecasting
-          </button>
-          <button
-            type="button"
-            aria-current={page === "ai" ? "page" : undefined}
-            onClick={() => setPage("ai")}
-          >
-            <Sparkles size={15} />AI Insights
-          </button>
-          <button
-            type="button"
-            aria-current={page === "database" ? "page" : undefined}
-            onClick={() => setPage("database")}
-          >
-            <Database size={15} />Data &amp; CSV
-          </button>
-        </nav>
-        <div className="topbar-right">
-          <span className={`status-pill ${ok ? "healthy" : !check ? "loading" : "error"}`} title={title}>
-            <i />{!check ? "Checking" : ok ? "Connected" : "Offline"}
-          </span>
-          <a className="docs" href="http://127.0.0.1:8000/docs" target="_blank" rel="noreferrer">
-            API docs <ArrowUpRight size={16} />
-          </a>
-        </div>
-      </div>
-    </header>
-    <main className="wrap">
-      {check && !ok && <div className="problem mt-5" role="alert"><CircleAlert size={18} />
-        {report ? "Check the database process or connection URL, then run the check again." :
-          "Check whether the API is running on port 8000, then run the check again."}</div>}
+  const health: SystemHealth = {
+    ok,
+    checking: !check,
+    databaseName: report?.database ?? "PostgreSQL",
+    ms: check?.ms ?? null,
+    time: check?.time ?? null,
+    onRefresh: () => void refresh(),
+  };
 
+  const connectionAlert = check && !ok ? (
+    <div className="problem-dark" role="alert">
+      <CircleAlert size={17} />
+      {report
+        ? "Check the database process or connection URL, then refresh."
+        : "Check whether the API is running on port 8000, then refresh."}
+    </div>
+  ) : null;
+
+  const databaseLeftStage = (
+    <div className="stage-stack view-stage">
+      {connectionAlert}
+      <div className="stage-heading-row">
+        <div>
+          <h1 className="stage-title">Data &amp; Stack</h1>
+          <p className="stage-sub">
+            {title}{check ? ` · Last checked at ${check.time}` : ""}
+          </p>
+        </div>
+        <button className="glass-pill-btn" onClick={refresh} disabled={!check}>
+          <RefreshCw size={14} className={!check ? "animate-spin" : ""} />
+          {check ? "Run check" : "Checking"}
+        </button>
+      </div>
+
+      {/* Animated Dark-Glass Connection Architecture */}
+      <section className="stage-glass-card" aria-label="Connection path">
+        <div className="roam-path">
+          {([0, 1, 2] as const).map((id) => {
+            const Icon = icons[id];
+            const state = states[id];
+            return (
+              <div className="stage" key={id}>
+                {id !== 0 && (
+                  <div className={`link ${ok ? "link-live" : ""}`} aria-hidden="true">
+                    <span>{id === 1 ? "HTTP" : "SQL"}</span>
+                    <i className="signal-pulse" />
+                    <ChevronRight size={15} />
+                  </div>
+                )}
+                <button
+                  className="roam-node"
+                  aria-pressed={layer === id}
+                  aria-controls="details"
+                  onClick={() => { select(id); setCopied(false); setCopyError(false); }}
+                >
+                  <span className="roam-node-icon"><Icon size={21} strokeWidth={1.9} /></span>
+                  <span className="roam-node-cap">{labels[id]}</span>
+                  <strong>{names[id]}</strong>
+                  <span className={`node-status ${state === "Offline" ? "is-err" : ["Checking", "Unknown"].includes(state) ? "is-load" : "is-ok"}`}>
+                    {state === "Checking" ? <LoaderCircle className="animate-spin" size={12} /> : <i />}{state}
+                  </span>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        <div id="details" className="roam-inspector">
+          <div className="roam-explain">
+            <span className="amber-tag">Step 0{layer + 1} / 03</span>
+            <h2>{["Send the request", "Inspect the response", "Verify the query"][layer]}</h2>
+            <p>{text[layer]}</p>
+            <div className="roam-source"><CodeXml size={14} />{files[layer]}</div>
+          </div>
+          <div className="roam-code">
+            <div className="code-top">
+              <span>{["TypeScript", "GET /api/health", report?.database ?? "SQL"][layer]}</span>
+              {layer === 1 && check && <span className="timing">{check.http ?? "No response"} · {check.ms} ms</span>}
+              <button onClick={copy} title="Copy code" aria-label="Copy code">
+                {copied ? <Check size={14} /> : <Copy size={14} />}
+              </button>
+            </div>
+            <pre>{code}</pre>
+            {copyError && <div className="px-4 pb-3 text-xs">Select the text to copy it manually.</div>}
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+
+  // Each view supplies both its Dark Left Stage and its Warm Putty Right Panel inside RoamFrame.
+  return (
+    <>
       <div hidden={page !== "analytics"}>
         <AnalyticsDashboard
           active={page === "analytics"}
@@ -179,6 +230,10 @@ function App() {
           selectedDatasetId={selectedDatasetId}
           onSelectDataset={setSelectedDatasetId}
           onDataChanged={handleAnalyticsDataChanged}
+          page={page}
+          onSelectPage={setPage}
+          health={health}
+          alertBanner={connectionAlert}
         />
       </div>
 
@@ -189,6 +244,10 @@ function App() {
           selectedDatasetId={selectedDatasetId}
           onSelectDataset={setSelectedDatasetId}
           onDataChanged={handleAnalyticsDataChanged}
+          page={page}
+          onSelectPage={setPage}
+          health={health}
+          alertBanner={connectionAlert}
         />
       </div>
 
@@ -199,64 +258,20 @@ function App() {
           selectedDatasetId={selectedDatasetId}
           onSelectDataset={setSelectedDatasetId}
           onDataChanged={handleAnalyticsDataChanged}
+          page={page}
+          onSelectPage={setPage}
+          health={health}
+          alertBanner={connectionAlert}
         />
       </div>
 
       <div hidden={page !== "database"}>
-        <div className="heading flex items-center justify-between gap-3">
-          <div>
-            <h1>Database &amp; connections</h1>
-            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm" role="status">
-              <span className={ok ? "healthy" : !check ? "loading" : "error"}><i />{title}</span>
-              {check && <span className="text-slate-500">Last checked at {check.time}</span>}
-            </div>
-          </div>
-          <button className="action" onClick={refresh} disabled={!check}>
-            <RefreshCw size={16} className={!check ? "animate-spin" : ""} />{check ? "Run check" : "Checking"}
-          </button>
-        </div>
-
-        <section className="panel" aria-label="Connection path">
-          <div className="path">
-            {([0, 1, 2] as const).map((id) => {
-              const Icon = icons[id];
-              const state = states[id];
-              return <div className="stage" key={id}>
-                {id !== 0 && <div className="link" aria-hidden="true">
-                  <span>{id === 1 ? "HTTP" : "SQL"}</span><ChevronRight size={15} />
-                </div>}
-                <button className="node" aria-pressed={layer === id} aria-controls="details"
-                  onClick={() => { select(id); setCopied(false); setCopyError(false); }}>
-                  <span className="icon"><Icon size={25} strokeWidth={1.8} /></span>
-                  <span className="caption">{labels[id]}</span>
-                  <strong>{names[id]}</strong>
-                  <span className={state === "Offline" ? "error" : ["Checking", "Unknown"].includes(state) ? "loading" : "healthy"}>
-                    {state === "Checking" ? <LoaderCircle className="animate-spin" size={13} /> : <i />}{state}
-                  </span>
-                </button>
-              </div>;
-            })}
-          </div>
-          <div id="details" className="inspector">
-            <div className="explain">
-              <small>Step 0{layer + 1} / 03</small>
-              <h2>{["Send the request", "Inspect the response", "Verify the query"][layer]}</h2>
-              <p>{text[layer]}</p>
-              <div className="source"><CodeXml size={16} />{files[layer]}</div>
-            </div>
-            <div className="code">
-              <div className="code-top">
-                <span>{["TypeScript", "GET /api/health", report?.database ?? "SQL"][layer]}</span>
-                {layer === 1 && check && <span className="timing">{check.http ?? "No response"} · {check.ms} ms</span>}
-                <button onClick={copy} title="Copy code" aria-label="Copy code">
-                  {copied ? <Check size={15} /> : <Copy size={15} />}
-                </button>
-              </div>
-              <pre>{code}</pre>
-              {copyError && <div className="px-4 pb-3 text-xs">Select the text to copy it manually.</div>}
-            </div>
-          </div>
-          <div hidden={layer !== 2}>
+        <RoamFrame
+          page={page}
+          onSelectPage={setPage}
+          health={health}
+          left={databaseLeftStage}
+          right={
             <DatabaseResults
               active={page === "database"}
               revision={dbRevision}
@@ -264,24 +279,11 @@ function App() {
               onSelectDataset={setSelectedDatasetId}
               onDataChanged={handleDatabaseDataChanged}
             />
-          </div>
-        </section>
+          }
+        />
       </div>
-
-      <footer className="flex flex-wrap justify-between gap-2">
-        <span>
-          {page === "analytics"
-            ? "All metrics are calculated on the server in PostgreSQL."
-            : page === "forecast"
-              ? "Forecasts are computed on the server with damped linear regression."
-              : page === "ai"
-                ? "AI responses are grounded via RAG in live PostgreSQL summaries and forecasts."
-                : "Select a layer above to follow the request."}
-        </span>
-        <span>{report?.database === "PGlite" ? "Local database · PGlite" : "BizPilot · Development"}</span>
-      </footer>
-    </main>
-  </>;
+    </>
+  );
 }
 
 createRoot(document.getElementById("root")!).render(<App />);

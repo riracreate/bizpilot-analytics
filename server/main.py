@@ -13,13 +13,13 @@ from .ai_rag import generate_rag_response, plan_retrieval
 from .database import (CHECK_SQL, DatasetNotFound, ProductConflict, SchemaNotReady, check_database,
                        fetch_analytics_summary, fetch_category_breakdown, fetch_revenue_trend,
                        fetch_sales, fetch_sales_forecast, fetch_top_products, import_csv,
-                       inspect_database, retrieve_rag_context, seed_database)
+                       inspect_database, retrieve_rag_context, seed_database, using_external_database)
 from .csv_import import MAX_BYTES, parse_csv
 from .models import (AIChatRequest, AIChatResponse, AnalyticsSummary, CSVReport,
                      CategoryBreakdownReport, DatabaseReport, RevenueTrendReport,
                      SalesForecastReport, SalesReport, SeedReport, TopProductsReport)
 
-app = FastAPI(title="BizPilot API", version="0.6.0")
+app = FastAPI(title="BizPilot API", version="0.7.0")
 
 
 @app.middleware("http")
@@ -59,7 +59,7 @@ class Health(BaseModel):
 def health(response: Response) -> Health:
     """Check SQL connectivity without returning the connection string or credentials."""
     response.headers["Cache-Control"] = "no-store"
-    database = "PostgreSQL" if os.getenv("BIZPILOT_DATABASE_URL") else "PGlite"
+    database = "PostgreSQL" if using_external_database() else "PGlite"
     try:
         result = check_database()
     except psycopg.Error:

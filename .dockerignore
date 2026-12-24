@@ -1,0 +1,27 @@
+# Keep Docker build contexts small and exclude local data, caches, and secrets.
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+docker-compose.override.yml
+*.pem
+*.key
+*.p12
+*.pfx
+.local
+.venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+.coverage
+node_modules
+dist
+uploads
+*.csv
+!web/public/sales-example.csv
+*.sqlite
+*.db
+*.log
+.DS_Store

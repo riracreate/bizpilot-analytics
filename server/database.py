@@ -26,9 +26,23 @@ class DatasetNotFound(Exception):
     pass
 
 
+def database_url() -> str:
+    """Resolve the database URL from env vars (BIZPILOT_DATABASE_URL or DATABASE_URL) or local PGlite."""
+    raw = (os.environ.get("BIZPILOT_DATABASE_URL") or os.environ.get("DATABASE_URL") or "").strip()
+    if not raw:
+        return DEV_DATABASE
+    # Cloud hosts like Render/Railway may emit postgres://; psycopg accepts postgresql:// consistently.
+    if raw.startswith("postgres://"):
+        return "postgresql://" + raw[len("postgres://"):]
+    return raw
+
+
+def using_external_database() -> bool:
+    return bool((os.environ.get("BIZPILOT_DATABASE_URL") or os.environ.get("DATABASE_URL") or "").strip())
+
+
 def connect():
-    url = os.environ.get("BIZPILOT_DATABASE_URL") or DEV_DATABASE
-    connection = psycopg.connect(url, connect_timeout=3, row_factory=dict_row)
+    connection = psycopg.connect(database_url(), connect_timeout=3, row_factory=dict_row)
     try:
         # PGlite shares an engine across socket clients. Keep settings local to the
         # transaction so a previous client's search_path cannot redirect our tables.

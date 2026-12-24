@@ -1,0 +1,41 @@
+# Reverse proxy and static SPA server for BizPilot inside Docker / cloud deployments.
+# ${PORT} (default 80) and ${BACKEND_URL} (default http://backend:8000) are expanded at startup.
+server {
+    listen ${PORT};
+    server_name _;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # Allow 5 MiB CSV uploads to reach FastAPI's own validator cleanly.
+    client_max_body_size 6m;
+
+    # Proxy browser API calls and FastAPI Swagger docs to the backend container.
+    location /api/ {
+        proxy_pass ${BACKEND_URL};
+        proxy_http_version 1.1;
+        proxy_ssl_server_name on;
+        proxy_set_header Host $proxy_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 60s;
+    }
+
+    location = /docs {
+        proxy_pass ${BACKEND_URL};
+        proxy_ssl_server_name on;
+        proxy_set_header Host $proxy_host;
+    }
+
+    location = /openapi.json {
+        proxy_pass ${BACKEND_URL};
+        proxy_ssl_server_name on;
+        proxy_set_header Host $proxy_host;
+    }
+
+    # Serve static React assets and fall back to index.html for client-side views.
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

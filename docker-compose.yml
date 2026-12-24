@@ -1,0 +1,60 @@
+# Full local Docker stack for BizPilot: PostgreSQL + FastAPI backend + React/Nginx frontend.
+# Start with: docker compose up --build
+# Open:       http://localhost:8080  (API docs at http://localhost:8080/docs)
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-bizpilot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bizpilot}
+      POSTGRES_DB: ${POSTGRES_DB:-bizpilot}
+    volumes:
+      # Persist imported datasets and sample data across container restarts.
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-bizpilot} -d ${POSTGRES_DB:-bizpilot}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # Respects BIZPILOT_DATABASE_URL first, then DATABASE_URL, defaulting to the local db container.
+      BIZPILOT_DATABASE_URL: ${BIZPILOT_DATABASE_URL:-}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-bizpilot}:${POSTGRES_PASSWORD:-bizpilot}@db:5432/${POSTGRES_DB:-bizpilot}?sslmode=disable}
+      # Optional LLM credentials for Phase 6 AI Insights (leave blank for grounded local RAG fallback).
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-}
+      BIZPILOT_LLM_PROVIDER: ${BIZPILOT_LLM_PROVIDER:-}
+      BIZPILOT_LLM_BASE_URL: ${BIZPILOT_LLM_BASE_URL:-}
+      BIZPILOT_LLM_MODEL: ${BIZPILOT_LLM_MODEL:-}
+      BIZPILOT_LLM_API_KEY: ${BIZPILOT_LLM_API_KEY:-}
+    ports:
+      - "${API_PORT:-8000}:8000"
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      BACKEND_URL: http://backend:8000
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+
+volumes:
+  pgdata:

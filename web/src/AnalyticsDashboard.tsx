@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { ReactNode, useEffect, useRef, useState } from "react";
 import {
+  ArrowUpRight,
   Calendar,
   CircleAlert,
+  Database,
   DollarSign,
   FileUp,
   LoaderCircle,
+  Package,
   Receipt,
   RefreshCw,
   RotateCcw,
@@ -12,11 +15,11 @@ import {
   X,
 } from "lucide-react";
 import {
+  Area,
+  AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
-  Line,
-  LineChart,
   Pie,
   PieChart,
   ResponsiveContainer,
@@ -24,7 +27,9 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { AnimatedValue } from "./AnimatedValue";
 import { CsvUpload } from "./CsvUpload";
+import { Page, RoamFrame, SystemHealth } from "./RoamFrame";
 
 type Dataset = { id: number; name: string; currency: string };
 type DatabaseReport = {
@@ -33,7 +38,6 @@ type DatabaseReport = {
   datasets: Dataset[];
 };
 
-// Summary KPIs returned by GET /api/analytics/summary (all math runs on the server).
 type AnalyticsSummary = {
   dataset: Dataset | null;
   start_date: string | null;
@@ -80,7 +84,8 @@ type CategoryBreakdownReport = {
   categories: CategoryRevenue[];
 };
 
-const CATEGORY_COLORS = ["#214ce4", "#0d9488", "#7c3aed", "#d97706", "#db2777", "#475569"];
+// Roam-inspired warm amber, charcoal, bronze & stone-mint palette.
+const CATEGORY_COLORS = ["#F5B73B", "#232524", "#D9822B", "#6D7673", "#3DA676", "#9A978E"];
 
 async function request<T>(url: string, method = "GET"): Promise<T> {
   const response = await fetch(url, { method, signal: AbortSignal.timeout(15000) });
@@ -91,7 +96,6 @@ async function request<T>(url: string, method = "GET"): Promise<T> {
   return response.json();
 }
 
-// Keep exact decimal strings from FastAPI when displaying currency amounts.
 function money(value: string, currency: string) {
   return `${currency} ${value}`;
 }
@@ -151,12 +155,20 @@ export function AnalyticsDashboard({
   selectedDatasetId,
   onSelectDataset,
   onDataChanged,
+  page,
+  onSelectPage,
+  health,
+  alertBanner,
 }: {
   active?: boolean;
   revision: number;
   selectedDatasetId?: number;
   onSelectDataset: (datasetId: number) => void;
   onDataChanged: (datasetId?: number) => void;
+  page: Page;
+  onSelectPage: (page: Page) => void;
+  health: SystemHealth;
+  alertBanner?: ReactNode;
 }) {
   const [database, setDatabase] = useState<DatabaseReport | null>(null);
   const [summary, setSummary] = useState<AnalyticsSummary | null>(null);
@@ -213,7 +225,7 @@ export function AnalyticsDashboard({
       const trendQuery = new URLSearchParams(baseQuery);
       trendQuery.set("granularity", activeGranularity);
 
-      // Fetch in two pairs so concurrent requests stay well within local PGlite's 4-connection limit.
+      // Pair requests to stay well within local PGlite's 4-connection cap.
       const [summaryRes, trendRes] = await Promise.all([
         request<AnalyticsSummary>(`/api/analytics/summary?${baseQuery}`),
         request<RevenueTrendReport>(`/api/analytics/revenue-trend?${trendQuery}`),
@@ -243,7 +255,6 @@ export function AnalyticsDashboard({
     }
   }
 
-  // Reload all analytics when visible and whenever data, dataset, or date filters change.
   useEffect(() => {
     if (!active) return;
     if (selectedDatasetId !== lastDatasetRef.current) {
@@ -259,7 +270,6 @@ export function AnalyticsDashboard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, revision, selectedDatasetId, startDate, endDate]);
 
-  // Toggle Daily/Monthly granularity without flickering the other charts or KPI cards.
   async function handleGranularityChange(next: "daily" | "monthly") {
     if (next === granularity) return;
     setGranularity(next);
@@ -300,14 +310,15 @@ export function AnalyticsDashboard({
   function handleCsvImported(datasetId: number) {
     setStartDate("");
     setEndDate("");
-    setNotice(`CSV imported into dataset #${datasetId}. Dashboard updated with the new data.`);
+    setShowUpload(false);
+    setNotice(`CSV imported into dataset #${datasetId}. Dashboard updated.`);
     onDataChanged(datasetId);
   }
 
   const currency = summary?.dataset?.currency ?? "USD";
   const hasFilter = Boolean(startDate || endDate);
+  const isEmptyDb = Boolean(database && (!database.schema_ready || database.datasets.length === 0));
 
-  // Numeric conversion is strictly for Recharts SVG positioning; displayed figures stay exact API strings.
   const trendData = (trend?.points ?? []).map(point => ({
     ...point,
     revenueValue: Number(point.revenue),
@@ -322,220 +333,153 @@ export function AnalyticsDashboard({
     fill: CATEGORY_COLORS[index % CATEGORY_COLORS.length],
   }));
 
-  return (
-    <div className="analytics-page" aria-busy={busy || seeding}>
-      <div className="heading flex flex-wrap items-center justify-between gap-4">
+  /* ========================================================================
+     LEFT DARK ATMOSPHERIC STAGE
+     ======================================================================== */
+  const leftStage = (
+    <div className="stage-stack view-stage" aria-busy={busy || seeding}>
+      {alertBanner}
+      {error && <div className="problem-dark" role="alert"><CircleAlert size={17} />{error}</div>}
+      {notice && <div className="notice-dark reveal-card" role="status"><i />{notice}</div>}
+
+      <div className="stage-heading-row">
         <div>
-          <small>Phase 04 / Analytics Dashboard</small>
-          <h1>Sales analytics</h1>
-          <p className="page-subtitle">
-            Server-aggregated KPIs and visual breakdowns powered by FastAPI and PostgreSQL.
+          <h1 className="stage-title">Sales overview</h1>
+          <p className="stage-sub">
+            {summary
+              ? `${summary.total_orders} orders · ${summary.total_units} units · ${currency}`
+              : busy ? "Loading live PostgreSQL metrics…" : "Connect or seed a dataset to explore"}
           </p>
         </div>
-        <div className="database-actions">
+        <div className="stage-pills-inline">
           <button
-            className="secondary"
             type="button"
-            disabled={busy || seeding || uploading}
-            onClick={() => { setNotice(""); void loadAll(selectedDatasetId, granularity); }}
+            className="glass-pill-btn"
+            onClick={() => void loadAll(selectedDatasetId, granularity)}
+            disabled={busy || uploading}
           >
-            <RefreshCw size={15} className={busy ? "animate-spin" : ""} />Refresh
+            <RefreshCw size={13} className={busy ? "animate-spin" : ""} />Refresh
           </button>
           <button
-            className="action"
             type="button"
-            disabled={seeding}
+            className="amber-pill-btn"
             onClick={() => setShowUpload(open => !open)}
           >
-            {showUpload ? <X size={16} /> : <FileUp size={16} />}
-            {showUpload ? "Close CSV upload" : "Upload CSV"}
+            {showUpload ? <X size={14} /> : <FileUp size={14} />}
+            {showUpload ? "Close CSV" : "Upload CSV"}
           </button>
         </div>
       </div>
 
-      {showUpload && (
-        <div className="analytics-upload-drawer">
-          <CsvUpload
-            disabled={busy || seeding}
-            onBusyChange={setUploading}
-            onImported={handleCsvImported}
-          />
-        </div>
-      )}
-
-      {notice && <p className="healthy analytics-notice" role="status"><i />{notice}</p>}
-      {error && <div className="problem" role="alert"><CircleAlert size={18} />{error}</div>}
-
-      {database && (!database.schema_ready || database.datasets.length === 0) ? (
-        <section className="panel analytics-empty-card">
-          <div className="empty-state">
-            <strong>
-              {!database.schema_ready
-                ? "Your database is connected, but no sales tables exist yet."
-                : "Your sales tables are ready, with no datasets imported yet."}
-            </strong>
-            <p>
-              Import a CSV file or seed the fictional sample dataset to populate KPIs, revenue trends,
-              top products, and category breakdowns.
-            </p>
-            <div className="database-actions mt-4">
-              <button className="action" type="button" disabled={seeding || uploading} onClick={() => void handleSeed()}>
-                {seeding ? <LoaderCircle size={15} className="animate-spin" /> : null}
-                Seed sample data
-              </button>
-              <button className="secondary" type="button" onClick={() => setShowUpload(true)}>
-                <FileUp size={15} />Upload a CSV
-              </button>
+      {isEmptyDb ? (
+        <section className="callout-white reveal-card">
+          <div className="callout-top">
+            <div>
+              <h2>Ready to analyze</h2>
+              <p className="callout-sub">
+                {!database?.schema_ready
+                  ? "PostgreSQL is online, with no sales tables yet."
+                  : "Tables are ready. Import a CSV or seed sample sales."}
+              </p>
             </div>
+            <span className="status-mint"><i />Ready</span>
+          </div>
+          <div className="database-actions mt-4">
+            <button className="dark-pill-btn" type="button" disabled={seeding} onClick={() => void handleSeed()}>
+              {seeding ? <LoaderCircle size={14} className="animate-spin" /> : null}
+              Seed sample data
+            </button>
+            <button className="stone-pill-btn" type="button" onClick={() => setShowUpload(true)}>
+              <FileUp size={14} />Upload CSV
+            </button>
           </div>
         </section>
       ) : (
         <>
-          {/* Filter toolbar: Dataset selector + optional inclusive date range */}
-          <section className="analytics-toolbar" aria-label="Dashboard filters">
-            <div className="toolbar-group">
-              <label className="filter-field dataset-field">
-                <span>Dataset</span>
-                <select
-                  value={summary?.dataset?.id ?? selectedDatasetId ?? ""}
-                  disabled={busy || uploading || !database?.datasets.length}
-                  onChange={event => {
-                    setNotice("");
-                    onSelectDataset(Number(event.target.value));
-                  }}
-                >
-                  {(database?.datasets ?? []).map(dataset => (
-                    <option key={dataset.id} value={dataset.id}>
-                      {dataset.name} ({dataset.currency})
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="filter-field">
-                <span><Calendar size={12} /> From date</span>
-                <input
-                  type="date"
-                  value={startDate}
-                  min={summary?.min_date ?? undefined}
-                  max={endDate || summary?.max_date || undefined}
-                  disabled={busy || uploading}
-                  onChange={event => { setNotice(""); setStartDate(event.target.value); }}
-                />
-              </label>
-
-              <label className="filter-field">
-                <span><Calendar size={12} /> To date</span>
-                <input
-                  type="date"
-                  value={endDate}
-                  min={startDate || summary?.min_date || undefined}
-                  max={summary?.max_date ?? undefined}
-                  disabled={busy || uploading}
-                  onChange={event => { setNotice(""); setEndDate(event.target.value); }}
-                />
-              </label>
-
-              {hasFilter && (
-                <button
-                  className="secondary reset-dates"
-                  type="button"
-                  disabled={busy}
-                  onClick={() => { setStartDate(""); setEndDate(""); }}
-                >
-                  <RotateCcw size={14} />Reset dates
-                </button>
-              )}
+          {/* Floating Crisp-White KPI Callout Card (mirroring Roam's #38 Cabo Jubi Station card) */}
+          <section className="callout-white stagger-1" aria-label="Key performance metrics">
+            <div className="callout-top">
+              <div>
+                <h2 className="callout-title">
+                  {summary?.dataset?.name ?? "Loading dataset…"}
+                </h2>
+                <p className="callout-sub">
+                  {hasFilter
+                    ? `Filtered: ${startDate || summary?.min_date || "start"} → ${endDate || summary?.max_date || "end"}`
+                    : summary?.min_date && summary?.max_date
+                      ? `${summary.min_date} – ${summary.max_date} · Exact SQL NUMERIC`
+                      : "Server-aggregated KPIs"}
+                </p>
+              </div>
+              <span className="status-mint"><i />Live SQL</span>
             </div>
 
-            <div className="toolbar-meta">
-              {dateRangeInvalid ? (
-                <span className="error">Start date cannot be after end date.</span>
-              ) : summary?.min_date && summary?.max_date ? (
-                <span className="data-note">
-                  Available range: <strong>{summary.min_date}</strong> to <strong>{summary.max_date}</strong>
-                  {hasFilter ? " · Filter active" : " · Showing all dates"}
-                </span>
-              ) : busy ? (
-                <span className="loading"><LoaderCircle size={14} className="animate-spin" />Loading analytics…</span>
-              ) : null}
+            <div className="callout-kpi-row">
+              {/* Total Revenue: sum of stored line revenues across matching sales */}
+              <div className="kpi-pill-block">
+                <span className="kpi-micro-label">Total Revenue</span>
+                <div className="kpi-pill kpi-pill-amber">
+                  <DollarSign size={15} />
+                  <strong>
+                    <AnimatedValue value={summary?.total_revenue} prefix={`${currency} `} />
+                  </strong>
+                </div>
+              </div>
+
+              {/* Total Orders: count of sales transactions matching the active filter */}
+              <div className="kpi-pill-block">
+                <span className="kpi-micro-label">Orders</span>
+                <div className="kpi-pill kpi-pill-stone">
+                  <ShoppingBag size={14} />
+                  <strong>
+                    <AnimatedValue value={summary ? summary.total_orders.toLocaleString() : null} />
+                  </strong>
+                </div>
+              </div>
+
+              {/* Average Order Value (AOV): total_revenue / total_orders rounded on server */}
+              <div className="kpi-pill-block">
+                <span className="kpi-micro-label">Avg Order (AOV)</span>
+                <div className="kpi-pill kpi-pill-stone">
+                  <Receipt size={14} />
+                  <strong>
+                    <AnimatedValue value={summary?.average_order_value} prefix={`${currency} `} />
+                  </strong>
+                </div>
+              </div>
             </div>
-          </section>
-
-          {/* Top KPI Metric Cards */}
-          <section className="kpi-grid" aria-label="Key performance metrics">
-            {/* Total Revenue: sum of stored line revenues across matching sales */}
-            <article className="kpi-card">
-              <div className="kpi-head">
-                <span>Total Revenue</span>
-                <span className="kpi-icon kpi-icon-blue"><DollarSign size={18} /></span>
-              </div>
-              <strong className="kpi-value">
-                {summary ? money(summary.total_revenue, currency) : "—"}
-              </strong>
-              <p className="kpi-caption">
-                Gross revenue across matching sales
-                {summary ? ` · ${summary.total_units} units sold` : ""}
-              </p>
-            </article>
-
-            {/* Total Orders: count of sales transactions matching the active filter */}
-            <article className="kpi-card">
-              <div className="kpi-head">
-                <span>Total Orders</span>
-                <span className="kpi-icon kpi-icon-teal"><ShoppingBag size={18} /></span>
-              </div>
-              <strong className="kpi-value">
-                {summary ? summary.total_orders.toLocaleString() : "—"}
-              </strong>
-              <p className="kpi-caption">Recorded sales rows in selected range</p>
-            </article>
-
-            {/* Average Order Value (AOV): total_revenue / total_orders rounded to 2 decimals on server */}
-            <article className="kpi-card">
-              <div className="kpi-head">
-                <span>Average Order Value</span>
-                <span className="kpi-icon kpi-icon-purple"><Receipt size={18} /></span>
-              </div>
-              <strong className="kpi-value">
-                {summary ? money(summary.average_order_value, currency) : "—"}
-              </strong>
-              <p className="kpi-caption">AOV = Total revenue ÷ total orders</p>
-            </article>
           </section>
 
           {summary && summary.total_orders === 0 ? (
-            <section className="panel analytics-empty-card">
-              <div className="empty-state">
+            <section className="stage-glass-card reveal-card">
+              <div className="glass-empty">
                 <strong>No sales match the selected date range.</strong>
                 <p>
                   {summary.min_date && summary.max_date
-                    ? `This dataset has sales between ${summary.min_date} and ${summary.max_date}.`
-                    : "Import sales rows to populate the charts."}
+                    ? `Available sales span ${summary.min_date} to ${summary.max_date}.`
+                    : "Import sales rows to populate charts."}
                 </p>
                 {hasFilter && (
                   <button
-                    className="secondary mt-3"
+                    className="amber-pill-btn mt-3"
                     type="button"
                     onClick={() => { setStartDate(""); setEndDate(""); }}
                   >
-                    <RotateCcw size={14} />Reset date filter
+                    <RotateCcw size={13} />Reset dates
                   </button>
                 )}
               </div>
             </section>
           ) : (
             <>
-              {/* Revenue Trend — Line Chart */}
-              <section className="chart-card chart-card-wide" aria-labelledby="trend-title">
-                <div className="chart-header">
+              {/* Glowing Golden-Amber Revenue Trend Line Chart on Dark Atmospheric Stage */}
+              <section className="stage-glass-card stagger-2" aria-labelledby="trend-title">
+                <div className="glass-card-head">
                   <div>
                     <h2 id="trend-title">Revenue trend</h2>
-                    <p className="data-note">
-                      Gross revenue over time ({granularity === "daily" ? "daily" : "monthly"} buckets, recorded sales days only).
-                    </p>
+                    <p>Gross revenue ({granularity} buckets · recorded sales days)</p>
                   </div>
-                  <div className="segmented" role="group" aria-label="Trend granularity">
+                  <div className="glass-segmented" role="group" aria-label="Trend granularity">
                     <button
                       type="button"
                       aria-pressed={granularity === "daily"}
@@ -555,135 +499,335 @@ export function AnalyticsDashboard({
                   </div>
                 </div>
                 <div className="chart-box">
-                  <ResponsiveContainer width="100%" height={290}>
-                    <LineChart data={trendData} margin={{ top: 12, right: 20, left: 4, bottom: 8 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#e6ecf5" vertical={false} />
+                  <ResponsiveContainer width="100%" height={235}>
+                    <AreaChart data={trendData} margin={{ top: 10, right: 16, left: -4, bottom: 4 }}>
+                      <defs>
+                        <linearGradient id="amberRouteFill" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#F5B73B" stopOpacity={0.34} />
+                          <stop offset="100%" stopColor="#F5B73B" stopOpacity={0.0} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" vertical={false} />
                       <XAxis
                         dataKey="period"
-                        tick={{ fill: "#53617b", fontSize: 12 }}
+                        tick={{ fill: "#9ca3a0", fontSize: 11.5 }}
                         tickLine={false}
-                        axisLine={{ stroke: "#dce3ed" }}
+                        axisLine={{ stroke: "rgba(255,255,255,0.12)" }}
                       />
                       <YAxis
                         tickFormatter={compactAxis}
-                        tick={{ fill: "#53617b", fontSize: 12 }}
+                        tick={{ fill: "#9ca3a0", fontSize: 11.5 }}
                         tickLine={false}
                         axisLine={false}
-                        width={56}
+                        width={50}
                       />
                       <Tooltip content={(props) => <TrendTooltip {...props} currency={currency} />} />
-                      <Line
+                      <Area
                         type="monotone"
                         dataKey="revenueValue"
                         name="Revenue"
-                        stroke="#214ce4"
-                        strokeWidth={2.5}
-                        dot={{ r: 4, fill: "#214ce4", stroke: "#ffffff", strokeWidth: 2 }}
-                        activeDot={{ r: 6, fill: "#214ce4", stroke: "#dce6ff", strokeWidth: 4 }}
+                        stroke="#F5B73B"
+                        strokeWidth={3}
+                        fill="url(#amberRouteFill)"
+                        dot={{ r: 4.5, fill: "#F5B73B", stroke: "#181b1c", strokeWidth: 2 }}
+                        activeDot={{ r: 7, fill: "#FFFFFF", stroke: "#F5B73B", strokeWidth: 3 }}
                       />
-                    </LineChart>
+                    </AreaChart>
                   </ResponsiveContainer>
                 </div>
               </section>
 
-              {/* Bottom 2-column chart grid: Top 5 Products (Bar) + Category Breakdown (Donut) */}
-              <div className="charts-grid">
-                {/* Top 5 Products — Horizontal Bar Chart */}
-                <section className="chart-card" aria-labelledby="top-products-title">
-                  <div className="chart-header">
-                    <div>
-                      <h2 id="top-products-title">Top 5 products</h2>
-                      <p className="data-note">Highest-grossing products ranked by total revenue.</p>
-                    </div>
+              {/* Top 5 Products Horizontal Bar Chart on Dark Atmospheric Stage */}
+              <section className="stage-glass-card stagger-3" aria-labelledby="top-products-title">
+                <div className="glass-card-head">
+                  <div>
+                    <h2 id="top-products-title">Top 5 products</h2>
+                    <p>Highest-grossing products ranked by total revenue</p>
                   </div>
-                  <div className="chart-box">
-                    <ResponsiveContainer width="100%" height={280}>
-                      <BarChart
-                        data={productData}
-                        layout="vertical"
-                        margin={{ top: 8, right: 20, left: 8, bottom: 8 }}
-                      >
-                        <CartesianGrid strokeDasharray="3 3" stroke="#e6ecf5" horizontal={false} />
-                        <XAxis
-                          type="number"
-                          tickFormatter={compactAxis}
-                          tick={{ fill: "#53617b", fontSize: 12 }}
-                          tickLine={false}
-                          axisLine={{ stroke: "#dce3ed" }}
-                        />
-                        <YAxis
-                          type="category"
-                          dataKey="product"
-                          width={112}
-                          tick={{ fill: "#122039", fontSize: 12 }}
-                          tickLine={false}
-                          axisLine={false}
-                        />
-                        <Tooltip
-                          cursor={{ fill: "#f2f6ff" }}
-                          content={(props) => <ProductTooltip {...props} currency={currency} />}
-                        />
-                        <Bar
-                          dataKey="revenueValue"
-                          name="Revenue"
-                          fill="#214ce4"
-                          radius={[0, 6, 6, 0]}
-                          maxBarSize={32}
-                        />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                </section>
-
-                {/* Category Breakdown — Donut Chart + Server Share Legend */}
-                <section className="chart-card" aria-labelledby="category-title">
-                  <div className="chart-header">
-                    <div>
-                      <h2 id="category-title">Category breakdown</h2>
-                      <p className="data-note">Share of gross revenue grouped by product category.</p>
-                    </div>
-                  </div>
-                  <div className="donut-layout">
-                    <div className="chart-box donut-box">
-                      <ResponsiveContainer width="100%" height={220}>
-                        <PieChart>
-                          <Pie
-                            data={categoryData}
-                            dataKey="revenueValue"
-                            nameKey="category"
-                            cx="50%"
-                            cy="50%"
-                            innerRadius="56%"
-                            outerRadius="84%"
-                            paddingAngle={3}
-                            stroke="#ffffff"
-                            strokeWidth={2}
-                          />
-                          <Tooltip content={(props) => <CategoryTooltip {...props} currency={currency} />} />
-                        </PieChart>
-                      </ResponsiveContainer>
-                    </div>
-                    <ul className="category-legend" aria-label="Category revenue breakdown">
-                      {categoryData.map(item => (
-                        <li key={item.category}>
-                          <span className="legend-label">
-                            <span className="legend-dot" style={{ background: item.fill }} />
-                            <span>
-                              {item.category}
-                              <small>{item.orders} {item.orders === 1 ? "order" : "orders"} · {item.revenue_share_pct}%</small>
-                            </span>
-                          </span>
-                          <strong>{money(item.revenue, currency)}</strong>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                </section>
-              </div>
+                </div>
+                <div className="chart-box">
+                  <ResponsiveContainer width="100%" height={205}>
+                    <BarChart
+                      data={productData}
+                      layout="vertical"
+                      margin={{ top: 4, right: 18, left: 6, bottom: 4 }}
+                    >
+                      <defs>
+                        <linearGradient id="amberBarFill" x1="0" y1="0" x2="1" y2="0">
+                          <stop offset="0%" stopColor="#D9822B" />
+                          <stop offset="100%" stopColor="#F5B73B" />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" horizontal={false} />
+                      <XAxis
+                        type="number"
+                        tickFormatter={compactAxis}
+                        tick={{ fill: "#9ca3a0", fontSize: 11.5 }}
+                        tickLine={false}
+                        axisLine={{ stroke: "rgba(255,255,255,0.12)" }}
+                      />
+                      <YAxis
+                        type="category"
+                        dataKey="product"
+                        width={106}
+                        tick={{ fill: "#f2f2ef", fontSize: 12, fontWeight: 500 }}
+                        tickLine={false}
+                        axisLine={false}
+                      />
+                      <Tooltip
+                        cursor={{ fill: "rgba(255,255,255,0.05)" }}
+                        content={(props) => <ProductTooltip {...props} currency={currency} />}
+                      />
+                      <Bar
+                        dataKey="revenueValue"
+                        name="Revenue"
+                        fill="url(#amberBarFill)"
+                        radius={[0, 8, 8, 0]}
+                        maxBarSize={26}
+                      />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </section>
             </>
           )}
         </>
       )}
     </div>
+  );
+
+  /* ========================================================================
+     RIGHT WARM PUTTY INSPECTOR PANEL (#E3E2DD)
+     ======================================================================== */
+  const rightPanel = (
+    <div className="panel-stack view-stage">
+      {/* Top White Pill Search/Dataset Bar + Circular Utility Buttons (Roam right-panel header) */}
+      <div className="panel-topbar">
+        <label className="white-pill-select" aria-label="Select dataset">
+          <Database size={15} />
+          <select
+            value={summary?.dataset?.id ?? selectedDatasetId ?? ""}
+            disabled={busy || uploading || !database?.datasets.length}
+            onChange={event => {
+              setNotice("");
+              onSelectDataset(Number(event.target.value));
+            }}
+          >
+            {(database?.datasets ?? []).length === 0 ? (
+              <option value="">No datasets loaded</option>
+            ) : (
+              (database?.datasets ?? []).map(dataset => (
+                <option key={dataset.id} value={dataset.id}>
+                  {dataset.name} ({dataset.currency})
+                </option>
+              ))
+            )}
+          </select>
+        </label>
+
+        <button
+          type="button"
+          className="white-circle-btn"
+          title="Upload sales CSV"
+          aria-label="Upload sales CSV"
+          onClick={() => setShowUpload(open => !open)}
+        >
+          {showUpload ? <X size={16} /> : <FileUp size={16} />}
+          {database && database.datasets.length > 0 && (
+            <span className="circle-badge">{database.datasets.length}</span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          className="dark-circle-btn"
+          title="Open Forecasting"
+          aria-label="Open Forecasting"
+          onClick={() => onSelectPage("forecast")}
+        >
+          <ArrowUpRight size={16} />
+        </button>
+      </div>
+
+      {showUpload && (
+        <div className="panel-white-card reveal-card">
+          <CsvUpload
+            disabled={busy || seeding}
+            onBusyChange={setUploading}
+            onImported={handleCsvImported}
+          />
+        </div>
+      )}
+
+      {/* Roam Signature Title + Golden-Amber ID Pill */}
+      <div className="panel-entity-head">
+        <div>
+          <h2 className="panel-title">Category &amp; Filters</h2>
+          <div className="entity-badges">
+            <span className="amber-id-pill">
+              Dataset #{summary?.dataset?.id ?? "—"} · {currency}
+            </span>
+            {hasFilter && (
+              <button
+                type="button"
+                className="reset-chip"
+                onClick={() => { setStartDate(""); setEndDate(""); }}
+              >
+                <RotateCcw size={11} />Reset dates
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* White Floating Highlight Card: Category Donut + Date Span Timeline (mirroring "Last ride" card) */}
+      <section className="panel-white-card stagger-2" aria-labelledby="category-title">
+        <div className="white-card-top">
+          <span id="category-title" className="white-card-label">Category breakdown</span>
+          <span className="time-pill">
+            {categoryData.length} {categoryData.length === 1 ? "group" : "groups"}
+          </span>
+        </div>
+
+        {categoryData.length > 0 ? (
+          <div className="putty-donut-row">
+            <div className="putty-donut-wrap">
+              <ResponsiveContainer width="100%" height={148}>
+                <PieChart>
+                  <Pie
+                    data={categoryData}
+                    dataKey="revenueValue"
+                    nameKey="category"
+                    cx="50%"
+                    cy="50%"
+                    innerRadius="55%"
+                    outerRadius="86%"
+                    paddingAngle={3}
+                    stroke="#ffffff"
+                    strokeWidth={2}
+                  />
+                  <Tooltip content={(props) => <CategoryTooltip {...props} currency={currency} />} />
+                </PieChart>
+              </ResponsiveContainer>
+            </div>
+            <ul className="putty-cat-list" aria-label="Category revenue breakdown">
+              {categoryData.map(item => (
+                <li key={item.category}>
+                  <span className="putty-cat-name">
+                    <i style={{ background: item.fill }} />
+                    <span>{item.category}</span>
+                  </span>
+                  <span className="putty-cat-val">
+                    <b>{item.revenue_share_pct}%</b>
+                    <small>{money(item.revenue, currency)}</small>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : (
+          <p className="panel-muted-text">No category data in this range.</p>
+        )}
+
+        {/* Roam-style Amber Dot-Line-Dot Date Filter Span */}
+        <div className="date-timeline-box">
+          <div className="timeline-track" aria-hidden="true">
+            <span className="tl-dot" />
+            <span className="tl-line" />
+            <span className="tl-badge"><Calendar size={12} /></span>
+            <span className="tl-line" />
+            <span className="tl-dot" />
+          </div>
+          <div className="date-inputs-pair">
+            <label>
+              <span>From date</span>
+              <input
+                type="date"
+                value={startDate}
+                min={summary?.min_date ?? undefined}
+                max={endDate || summary?.max_date || undefined}
+                disabled={busy || uploading}
+                onChange={event => { setNotice(""); setStartDate(event.target.value); }}
+              />
+            </label>
+            <label>
+              <span>To date</span>
+              <input
+                type="date"
+                value={endDate}
+                min={startDate || summary?.min_date || undefined}
+                max={summary?.max_date ?? undefined}
+                disabled={busy || uploading}
+                onChange={event => { setNotice(""); setEndDate(event.target.value); }}
+              />
+            </label>
+          </div>
+          {dateRangeInvalid && <p className="panel-error-inline">Start date cannot be after end date.</p>}
+        </div>
+      </section>
+
+      {/* Stacked Deep Matte Charcoal Cards (#1E1F1E) — Mirroring Roam's "Latest journeys" */}
+      <div className="journeys-header">
+        <div className="journeys-title">
+          <h3>Top movers</h3>
+          <span>{productData.length}</span>
+        </div>
+        <button
+          type="button"
+          className="view-all-pill"
+          onClick={() => onSelectPage("forecast")}
+        >
+          Forecast
+        </button>
+      </div>
+
+      <div className="charcoal-stack">
+        {productData.slice(0, 3).map((item, idx) => (
+          <button
+            key={item.product_id}
+            type="button"
+            className="charcoal-card stagger-3"
+            onClick={() => onSelectPage("forecast")}
+            title={`Inspect forecast for ${item.product}`}
+          >
+            <div className="cc-left">
+              <span className="cc-rank">#{idx + 1}</span>
+              <span className="cc-cat">{item.category}</span>
+            </div>
+            <div className="cc-right">
+              <div className="cc-top-row">
+                <span className="cc-meta">{item.units} units</span>
+                <span className="cc-center-pill">{item.orders} {item.orders === 1 ? "order" : "orders"}</span>
+                <strong className="cc-money">{money(item.revenue, currency)}</strong>
+              </div>
+              <div className="cc-timeline" aria-hidden="true">
+                <i className="cc-dot" />
+                <span className="cc-bar" />
+                <span className="cc-icon"><Package size={11} /></span>
+                <span className="cc-bar" />
+                <i className="cc-dot" />
+              </div>
+              <div className="cc-bottom-row">
+                <strong>{item.product}</strong>
+                <span>{item.sku}</span>
+              </div>
+            </div>
+          </button>
+        ))}
+        {productData.length === 0 && (
+          <div className="charcoal-empty">No products recorded for the active filter.</div>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <RoamFrame
+      page={page}
+      onSelectPage={onSelectPage}
+      health={health}
+      left={leftStage}
+      right={rightPanel}
+    />
   );
 }
